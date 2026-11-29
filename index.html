@@ -88,6 +88,7 @@ input,textarea,select{font-family:'Noto Serif SC',Georgia,serif}
 #_apiFab{position:fixed;right:12px;bottom:75px;z-index:99;width:42px;height:42px;border-radius:50%;cursor:pointer;touch-action:none;user-select:none;transition:transform .15s;filter:drop-shadow(0 2px 6px rgba(0,0,0,.1))}
 #_apiFab:active{transform:scale(.9)}
 #_apiFab img{width:100%;height:100%;border-radius:50%;object-fit:cover;pointer-events:none}
+#_apiFab._chat-docked{position:static!important;width:32px;height:32px;flex:0 0 32px;touch-action:auto}
 ._beautyTabs{display:flex;gap:0;padding:0 0 10px;overflow-x:auto;flex-shrink:0;-webkit-overflow-scrolling:touch;scrollbar-width:none}
 ._beautyTabs::-webkit-scrollbar{display:none}
 ._beautyTab{padding:8px 14px;font-size:12px;color:var(--ink-l);cursor:pointer;white-space:nowrap;border-bottom:2px solid transparent;transition:all .2s;letter-spacing:.5px;flex-shrink:0}
@@ -6753,15 +6754,18 @@ let _homeScreen=0 // 记住主页当前在哪屏，render时恢复
   // 拖动
   let _dx=0,_dy=0,_sx=0,_sy=0,_moved=false
   fab.addEventListener('touchstart',e=>{
+    if(fab.classList.contains('_chat-docked')){_moved=false;_fabDragged=false;return}
     const t=e.touches[0];_sx=t.clientX;_sy=t.clientY;_moved=false
     _dx=fab.offsetLeft;_dy=fab.offsetTop
   },{passive:true})
   fab.addEventListener('touchmove',e=>{
+    if(fab.classList.contains('_chat-docked'))return
     const t=e.touches[0]
     if(Math.abs(t.clientX-_sx)+Math.abs(t.clientY-_sy)>8)_moved=true
     if(_moved){fab.style.right='auto';fab.style.left=(_dx+t.clientX-_sx)+'px';fab.style.top=(_dy+t.clientY-_sy)+'px';fab.style.bottom='auto'}
   },{passive:true})
   fab.addEventListener('touchend',()=>{
+    if(fab.classList.contains('_chat-docked'))return
     if(_moved){_fabDragged=true;const r=fab.getBoundingClientRect();if(r.left+r.width/2>window.innerWidth/2){fab.style.left='auto';fab.style.right='12px'}else{fab.style.right='auto';fab.style.left='12px'}}
   })
 })()
@@ -10746,7 +10750,8 @@ if(!window._cardHeightListenerBound){
     if(iframe){
       const ml = document.getElementById('_msglist')
       const isNearBottom = ml ? (ml.scrollHeight - ml.scrollTop - ml.clientHeight < 450) : true
-      const h=Math.min(Math.max(e.data.h||200,30),4000)
+      if(e.source!==iframe.contentWindow||!Number.isFinite(e.data.h)||e.data.h<0)return
+      const h=Math.max(Math.ceil(e.data.h),30)
       iframe.style.height=h+'px'
       iframe.style.minHeight='0px'
       // 🌟 当卡片撑大展开时，如果用户在看最新消息，立即把视野吸附到底部，绝不回滚！
@@ -10847,6 +10852,15 @@ else{p.style.background=bgNow()}
 
   const ml=ce('div')
   ml.id='_msglist'
+  const chatFab=document.getElementById('_apiFab')
+  if(chatFab){
+    chatFab.classList.add('_chat-docked')
+    top.insertBefore(chatFab,top.querySelector('#_chatmenu'))
+    _setPageTeardown(()=>{
+      chatFab.classList.remove('_chat-docked')
+      document.body.appendChild(chatFab)
+    })
+  }
   Object.assign(ml.style,{
   flex:'1',
   overflowY:'auto',
@@ -11131,15 +11145,17 @@ const radius=bubbleVisual.borderRadius
 [class*="name"]{font-size:12px;font-weight:600;margin-bottom:4px;color:#c47a92}[class*="detail"],[class*="desc"]{font-size:12px;line-height:1.8}[class*="label"]{font-size:11px;font-weight:600;color:#c47a92;min-width:56px}[class*="item"]:not([class*="menu"]){padding:6px 8px;border-radius:6px;background:rgba(255,255,255,.35);margin:3px 0;display:flex;gap:8px;align-items:baseline}[class*="list"]{display:flex;flex-direction:column;gap:4px;margin:6px 0}[class*="alert"]{color:#d44;font-weight:500}[class*="whisper"],[class*="voice-card"],[class*="inner-voice"]{padding:10px;border-radius:10px;background:rgba(197,184,212,.1);border-left:3px solid rgba(197,184,212,.3);margin:8px 0}[class*="whisper-text"],[class*="voice-text"]{font-size:12px;line-height:1.9;color:#6a5a6a;font-style:italic}[class*="whisper-title"],[class*="voice-title"],[class*="dog-whisper-title"]{font-size:11px;font-weight:600;color:#9a8aaa;margin-bottom:6px}[class*="ear-"],[class*="warn-"]{display:flex;align-items:flex-start;gap:8px;padding:8px;border-radius:8px;background:rgba(255,220,220,.12);border:1px solid rgba(255,150,150,.1);margin:8px 0}[class*="icon"]{font-size:16px;flex-shrink:0}[class*="body"]:not(body){margin:6px 0}[class*="section"]{margin:8px 0;padding:8px 0;border-top:1px solid rgba(232,160,180,.08)}details{margin:10px 0;padding:10px;border-radius:10px;background:rgba(255,255,255,.35);border:1px solid rgba(232,160,180,.1)}summary{cursor:pointer;font-size:13px;font-weight:600;color:#c47a92;letter-spacing:.5px;padding:4px 0;list-style:none}summary::-webkit-details-marker{display:none}summary::before{content:"▶ ";font-size:11px}details[open]>summary::before{content:"▼ "}details>:not(summary){margin-top:8px;font-size:13px;line-height:2;color:#4a3a3a;text-align:justify;text-indent:2em}[class*="memo-"],[class*="note"]{padding:8px 10px;border-radius:8px;margin:6px 0}[class*="memo-list"]{display:flex;flex-direction:column;gap:4px;margin:8px 0;padding:0}[class*="memo-item"]{display:flex;gap:6px;align-items:baseline;padding:4px 8px;border-radius:6px;background:rgba(255,255,255,.4)}[class*="memo-check"]{color:#8a9a6e;font-weight:700;flex-shrink:0}[class*="note"]{background:rgba(197,184,212,.1);border-left:3px solid rgba(197,184,212,.3);font-style:italic;font-size:12px;line-height:1.8;color:#6a5a6a}[class*="content"]:not([class*="card-content"]){line-height:1.9;font-size:13px}[class*="card-content"]{line-height:1.9;font-size:13px;padding:6px 0}
 </style></head><body>${_cardBody}<script>(function(){document.querySelectorAll('details').forEach(function(d){for(var ns=[],i=0;i<d.childNodes.length;i++){var n=d.childNodes[i];if(n.nodeType===3&&n.textContent.trim())ns.push(n)}ns.forEach(function(n){var t=n.textContent.trim();if(!t)return;var ps=t.split(/\\n\\s*\\n/),f=document.createDocumentFragment();if(ps.length<2)ps=t.split(/\\n/);ps.forEach(function(s){s=s.trim();if(!s)return;var p=document.createElement('p');p.style.cssText='margin:.3em 0;padding:0 6px;text-indent:2em;text-align:justify;line-height:2;font-size:13px;color:#4a3a3a';p.textContent=s;f.appendChild(p)});n.parentNode.replaceChild(f,n)})})})();(function(){document.querySelectorAll('xx1,xx2').forEach(function(el){var parts=el.textContent.split('|');if(parts.length<2)return;var name=parts[0].trim(),msg=parts.length>2?parts.slice(1,-1).join('|').trim():parts[1].trim(),time=parts.length>2?parts[parts.length-1].trim():'';var isMe=el.tagName==='XX2';var d=document.createElement('div');d.style.cssText='display:flex;margin:4px 0;'+(isMe?'flex-direction:row-reverse':'');d.innerHTML='<div style=\"max-width:78%;'+(isMe?'text-align:right':'')+'\">'+'<div style=\"font-size:10px;color:#8a7a7a;margin-bottom:2px;'+(isMe?'text-align:right':'')+'\">'+name+(time?' <span style=\"opacity:.6;margin-left:4px\">'+time+'</span>':'')+'</div>'+'<div style=\"display:inline-block;padding:8px 12px;border-radius:'+(isMe?'12px 4px 12px 12px':'4px 12px 12px 12px')+';background:'+(isMe?'linear-gradient(135deg,rgba(232,160,180,.18),rgba(245,213,222,.25))':'rgba(255,255,255,.55)')+';font-size:13px;line-height:1.6;color:#4a3a3a;text-align:left;word-break:break-word\">'+msg+'</div></div>';el.parentNode.replaceChild(d,el)});document.querySelectorAll('lts').forEach(function(l){l.style.cssText='display:block;padding:10px 8px;border-radius:12px;background:linear-gradient(135deg,rgba(254,235,243,.3),rgba(248,228,236,.2));border:1px solid rgba(232,160,180,.1);margin:4px 0'})})();var _lastH=-1;
 function reportHeight(){var b=document.body,d=document.documentElement;var h=0;for(var i=0;i<b.children.length;i++){var el=b.children[i];if(el.offsetParent===null&&getComputedStyle(el).display==='none')continue;var r=el.getBoundingClientRect();var mb=parseFloat(getComputedStyle(el).marginBottom)||0;h=Math.max(h,r.bottom+mb)}h=Math.ceil(h);if(h<20)h=Math.max(20,b.scrollHeight||0);if(h===_lastH)return;_lastH=h;parent.postMessage({type:'_cardHeight',id:'${_cid}',h:h},'*')}[0,50,150,300,600,1200,2500,5000,10000].forEach(function(t){setTimeout(reportHeight,t)});window.addEventListener('load',reportHeight);if(window.ResizeObserver){try{var ro=new ResizeObserver(function(){reportHeight()});ro.observe(document.body);for(var k=0;k<document.body.children.length;k++)ro.observe(document.body.children[k])}catch(e){}}document.addEventListener('click',function(){[0,60,200,400].forEach(function(t){setTimeout(reportHeight,t)})},true);try{var mo=new MutationObserver(function(){[0,50,200].forEach(function(t){setTimeout(reportHeight,t)})});mo.observe(document.body,{childList:true,subtree:true,attributes:true})}catch(e){}
+window.addEventListener('resize',reportHeight);
 if(document.fonts&&document.fonts.ready){document.fonts.ready.then(reportHeight)}
 <\/script></body></html>`
-          const _iframeSrc=_iframeSrcDoc
+          // Keep oversized preset descendants reachable without changing their flex layout.
+          const _iframeSrc=_iframeSrcDoc.replace('</head>','<style>html{overflow-x:auto;overflow-y:hidden}body{display:flow-root;overflow:visible}</style></head>')
             .replace(/&/g,'&amp;')
             .replace(/"/g,'&quot;')
             .replace(/'/g,'&#39;')
           _cardIframeHtml=`
             <div style="margin:12px 0 4px;border-radius:16px;overflow:hidden;width:100%;max-width:100%;background:${n?'rgba(255,255,255,.04)':'rgba(255,255,255,.5)'};border:1px solid ${n?'rgba(200,180,220,.1)':'rgba(232,160,180,.1)'}">
-              <iframe id="${_cid}" srcdoc="${_iframeSrc}" style="width:100%;min-height:40px;border:none;display:block;background:transparent;transition:height .2s ease" scrolling="no" sandbox="allow-scripts allow-same-origin"></iframe>
+              <iframe id="${_cid}" srcdoc="${_iframeSrc}" style="width:100%;min-height:40px;border:none;display:block;background:transparent" sandbox="allow-scripts allow-same-origin"></iframe>
               <div style="padding:4px 8px;font-size:9px;color:${n?'#8a7a8a':'#a89a9a'};text-align:center;background:${n?'rgba(255,255,255,.03)':'rgba(0,0,0,.03)'};cursor:pointer" onclick="prompt('卡片原文',window._lastCardHtml||'')">查看原文</div>
             </div>`
         }
@@ -13091,9 +13107,10 @@ txt = '\u2063BLMX_RENDERED\u2063';
 
       // 普通线上聊天：放入头像、气泡、操作栏（线下模式会在后面单独处理，这里只处理线上和用户消息）
       if(!_msgIsOffline(m)){
+        if(_cardIframeHtml)row.style.padding='0'
         bubbleRow.innerHTML = `
           <div style="flex:0 0 auto">${avatarEl(isU?P().avatar:c.avatar,30)}</div>
-          <div style="flex:0 1 auto;max-width:88%;min-width:0;display:flex;flex-direction:column;gap:2px">
+          <div style="${_cardIframeHtml?'flex:1;max-width:calc(100% - 38px)':'flex:0 1 auto;max-width:88%'};min-width:0;display:flex;flex-direction:column;gap:2px">
 ${bubbleContent}${toolsHtml}</div>
         `
       }
