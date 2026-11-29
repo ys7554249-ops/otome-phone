@@ -5418,7 +5418,8 @@ function _openVoiceMenu(el,pageX,pageY){
   },0)
 }
 
-async function genTTS(text,opts){
+async function genTTS(text,opts,config=ttsApi){
+  const ttsApi={...config}
   opts=opts||{}
   window._lastTTSErr=''
   if(!ttsApi.key) return _ttsErrMsg('未配置语音 API（设置 → 语音）')
@@ -5493,7 +5494,7 @@ async function genTTS(text,opts){
           bytes[i/2]=parseInt(hexStr.substr(i,2),16)
         }
         const blob=new Blob([bytes],{type:'audio/mpeg'})
-        return URL.createObjectURL(blob)
+        return opts.returnBlob?blob:URL.createObjectURL(blob)
       }
 
       return _ttsErrMsg('MiniMax 语音返回无法解析（HTTP '+r.status+'）：'+JSON.stringify(d).slice(0,200))
@@ -5530,10 +5531,63 @@ async function genTTS(text,opts){
       }
       const blob=await r.blob()
       if(!blob.size) return _ttsErrMsg('语音接口返回了空音频')
-      return URL.createObjectURL(blob)
+      return opts.returnBlob?blob:URL.createObjectURL(blob)
     }
   }catch(e){
     return _ttsErrMsg('TTS 请求异常：'+((e&&e.message)||e))
+  }
+}
+
+const TTS_PREVIEW_TEXT='你好，很高兴见到你。'
+const TTS_PREVIEW_NOTICE='试听短句：“'+TTS_PREVIEW_TEXT+'” 首次生成消耗额度；相同配置在本页缓存有效期间复用，刷新或缓存淘汰后需重新生成。'
+const _ttsPreviewCache=new Map(),_ttsPreviewPending=new Map()
+async function genTtsPreview(opts={},config=ttsApi){
+  const snapshot={...config}
+  snapshot.provider=snapshot.provider||'openai'
+  snapshot.voice=opts.voice||snapshot.voice
+  snapshot.voiceId=opts.voiceId||snapshot.voiceId
+  const isMM=snapshot.provider==='minimax'
+  snapshot.baseUrl=(snapshot.baseUrl||(isMM?'https://api.minimax.chat':'https://api.openai.com/v1')).replace(/\/$/,'')
+  snapshot.model=snapshot.model||(isMM?'speech-02-hd':'tts-1')
+  snapshot.voice=isMM?(snapshot.voiceId||snapshot.voice||'male-qn-qingse'):(snapshot.voice||'nova')
+  snapshot.voiceId=isMM?snapshot.voice:''
+  snapshot.speed=parseFloat(snapshot.speed)||1
+  snapshot.temperature=isMM?(parseFloat(snapshot.temperature)||1):1
+  snapshot.groupId=isMM?(snapshot.groupId||''):''
+  snapshot.emotion=isMM?(snapshot.emotion||''):''
+  // Explicit synthesis fields only; keys stay in memory and are never logged or persisted.
+  const key=JSON.stringify([TTS_PREVIEW_TEXT,...['provider','baseUrl','key','model','voice','voiceId','speed','temperature','groupId','emotion'].map(k=>snapshot[k]??'')])
+  let blob=_ttsPreviewCache.get(key)
+  if(!blob){
+    let pending=_ttsPreviewPending.get(key)
+    if(!pending){
+      pending=(async()=>{
+        try{
+          const result=await genTTS(TTS_PREVIEW_TEXT,{returnBlob:true},snapshot)
+          // Bound retained audio to eight entries of at most 2 MiB each.
+          if(result&&result.size<=2*1024*1024){
+            _ttsPreviewCache.set(key,result)
+            if(_ttsPreviewCache.size>8)_ttsPreviewCache.delete(_ttsPreviewCache.keys().next().value)
+          }
+          return result
+        }finally{_ttsPreviewPending.delete(key)}
+      })()
+      _ttsPreviewPending.set(key,pending)
+    }
+    blob=await pending
+  }
+  return blob?URL.createObjectURL(blob):null
+}
+function bindTtsPreviewButton(btn,run){
+  let busy=false
+  btn.onclick=async()=>{
+    if(busy)return
+    busy=true
+    const label=btn.textContent
+    btn.textContent='生成中...';btn.setAttribute('aria-busy','true')
+    try{await run()}
+    catch(e){showToast('试听失败，请手动重试')}
+    finally{busy=false;btn.textContent=label;btn.removeAttribute('aria-busy')}
   }
 }
 
@@ -18110,6 +18164,7 @@ pages.charedit=()=>{
       <div style="display:flex;gap:8px;margin-top:8px">
         <div class="btn-sub" id="_cvoicetest" style="flex:1;margin:0">试听</div>
       </div>
+      <div style="font-size:11px;color:var(--ink-l);margin-top:6px">${TTS_PREVIEW_NOTICE}</div>
     </div>
 
    
@@ -18201,16 +18256,14 @@ pages.charedit=()=>{
 
   // 专属音色试听
   body.querySelectorAll('._cvoicepick').forEach(el=>{el.onclick=()=>{body.querySelector('#_cvoice').value=el.dataset.v}})
-  body.querySelector('#_cvoicetest').onclick=async()=>{
+  bindTtsPreviewButton(body.querySelector('#_cvoicetest'),async()=>{
     if(!ttsApi.key){showToast('未配置语音 API（设置 → 语音）');return}
     const voiceId=body.querySelector('#_cvoice').value.trim()
     if(!voiceId){showToast('请先选择音色');return}
-    const btn=body.querySelector('#_cvoicetest'); btn.textContent='生成中...'
-    const url=await genTTS(c.quote||'你好，我是'+c.name+'。',{voice:voiceId,voiceId:voiceId})
-    btn.textContent='试听'
+    const url=await genTtsPreview({voice:voiceId,voiceId:voiceId})
     if(url) playTtsUrl(url)
     else showToast('语音合成失败：'+(window._lastTTSErr||'未知原因'))
-  }
+  })
 
   body.querySelector('#_pickwb').onclick=()=>{
     showModal('选择挂载世界书',(mb,close)=>{
@@ -27852,6 +27905,7 @@ mb.querySelector('#_gmvoice').onclick=()=>{
               <input class="_customvoice" data-cid="${c.id}" placeholder="或输入自定义voice_id" value="${curVoice&&!defaultVoices.find(v=>v.id===curVoice)?curVoice:''}" style="flex:1;padding:8px 10px;border-radius:8px;border:1px solid rgba(232,160,180,.15);font-size:11px">
               <div class="_testvoice" data-cid="${c.id}" style="padding:8px 12px;border-radius:8px;background:rgba(245,213,222,.35);font-size:11px;cursor:pointer;color:var(--rose-d)">试听</div>
             </div>
+            <div style="font-size:11px;color:var(--ink-l);margin-top:6px">${TTS_PREVIEW_NOTICE}</div>
           </div>
         `
       }).join('')}
@@ -27868,22 +27922,18 @@ mb.querySelector('#_gmvoice').onclick=()=>{
     
     // 试听
     mb2.querySelectorAll('._testvoice').forEach(btn=>{
-      btn.onclick=async()=>{
+      bindTtsPreviewButton(btn,async()=>{
         if(!ttsApi.key){showToast('未配置语音 API（设置 → 语音）');return}
         const cid=btn.dataset.cid
-        const char=members.find(c=>c.id===cid)
         const sel=mb2.querySelector(`._charvoice[data-cid="${cid}"]`)
         const custom=mb2.querySelector(`._customvoice[data-cid="${cid}"]`).value.trim()
         const voiceId=custom||sel.value||ttsApi.voice
         
-        btn.textContent='生成中...'
-        const testText=char.quote||`你好，我是${char.name}。`
-        const url=await genTTS(testText,{voice:voiceId,voiceId:voiceId})
-        btn.textContent='试听'
+        const url=await genTtsPreview({voice:voiceId,voiceId:voiceId})
         
         if(url) playTtsUrl(url)
         else showToast('语音合成失败：'+(window._lastTTSErr||'未知原因'))
-      }
+      })
     })
     
     mb2.querySelector('#_savevoices').onclick=()=>{
@@ -29261,6 +29311,7 @@ function openTtsApiEditor(){
 
       <div class="btn-main" id="_tasave">保存语音设置</div>
       <div class="btn-sub" id="_tatest" style="margin-top:8px">试听测试</div>
+      <div style="font-size:11px;color:var(--ink-l);margin-top:6px">${TTS_PREVIEW_NOTICE}</div>
       <div id="_tatestout" style="display:none;margin-top:10px;text-align:center">
         <audio id="_tatestaudio" controls style="width:100%;max-width:300px"></audio>
       </div>
@@ -29354,9 +29405,7 @@ function openTtsApiEditor(){
     }
 
     // 试听
-    mb.querySelector('#_tatest').onclick=async()=>{
-      const btn=mb.querySelector('#_tatest')
-      btn.textContent='生成中...'
+    bindTtsPreviewButton(mb.querySelector('#_tatest'),async()=>{
 
       // 临时构建配置
       const isMM=provEl.value==='minimax'
@@ -29379,25 +29428,20 @@ function openTtsApiEditor(){
         tmpApi.voice=mb.querySelector('#_tavoice').value.trim()||'nova'
       }
 
-      const oldApi=ttsApi
-      ttsApi=tmpApi
-
-      const c=C()
-      const testText=c.quote||`你好，我是${c.name}。今天天气真好，要一起出去走走吗？`
-      const url=await genTTS(testText)
-
-      ttsApi=oldApi
-      btn.textContent='试听测试'
+      const url=await genTtsPreview({},tmpApi)
 
       if(url){
         mb.querySelector('#_tatestout').style.display='block'
         const audio=mb.querySelector('#_tatestaudio')
+        if(!mb.isConnected){URL.revokeObjectURL(url);return}
+        audio.pause()
+        if(audio.src.startsWith('blob:'))URL.revokeObjectURL(audio.src)
         audio.src=url
-        audio.play()
+        await audio.play().catch(()=>showToast('音频已生成，请点击播放器播放'))
       }else{
         alert('语音生成失败\n'+(window._lastTTSErr||'未知原因'))
       }
-    }
+    })
   })
 }
 
