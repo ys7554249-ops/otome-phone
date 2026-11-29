@@ -4401,6 +4401,54 @@ async function askAI(system,userMsg,maxTokens,api,timeout,onChunk,signal){
 }
 
 // 快捷版：要JSON
+function _parseJsonResponse(raw){
+  const text=String(raw||'').replace(/<think(?:ing)?[^>]*>[\s\S]*?<\/think(?:ing)?>/gi,'').trim()
+  const candidates=[]
+  const addCandidate=value=>{if(value&&!candidates.includes(value))candidates.push(value)}
+  addCandidate(text)
+  for(const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi))addCandidate(match[1].trim())
+  const hasOpenContainerBefore=start=>{
+    const stack=[];let inString=false,escaped=false
+    for(let i=0;i<start;i++){
+      const ch=text[i]
+      if(inString){if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')inString=false;continue}
+      if(ch==='"'){inString=true;continue}
+      if(ch==='{'||ch==='[')stack.push(ch)
+      else if(ch==='}'||ch===']')stack.pop()
+    }
+    return stack.length>0
+  }
+  for(let start=0;start<text.length;start++){
+    if(text[start]!=='{'&&text[start]!=='[')continue
+    if(hasOpenContainerBefore(start))continue
+    const stack=[], quote=false
+    let inString=false,escaped=false
+    for(let i=start;i<text.length;i++){
+      const ch=text[i]
+      if(inString){
+        if(escaped)escaped=false
+        else if(ch==='\\')escaped=true
+        else if(ch==='"')inString=false
+        continue
+      }
+      if(ch==='"'){inString=true;continue}
+      if(ch==='{'||ch==='[')stack.push(ch)
+      else if(ch==='}'||ch===']'){
+        const open=stack.pop()
+        if((ch==='}'&&open!=='{')||(ch===']'&&open!=='['))break
+        if(!stack.length){addCandidate(text.slice(start,i+1));break}
+      }
+    }
+  }
+  const parsed=[]
+  for(const candidate of candidates){
+    try{parsed.push(JSON.parse(candidate))}catch(e){
+      try{parsed.push(JSON.parse(candidate.replace(/,\s*([}\]])/g,'$1')))}catch(e2){}
+    }
+  }
+  if(parsed.length)return parsed.sort((a,b)=>JSON.stringify(b).length-JSON.stringify(a).length)[0]
+  return null
+}
 async function askAIJson(system,userMsg,maxTokens,api,timeout,signal){
   // 生成长文本时自动加长超时（每 1000 token 给 30 秒，最少 60 秒）
   const autoTimeout = timeout || Math.max(60000, Math.min(180000, (maxTokens||400)*30))
@@ -4411,27 +4459,11 @@ async function askAIJson(system,userMsg,maxTokens,api,timeout,signal){
     return null
   }
   console.log('[askAIJson] 原始返回:',r.text.slice(0,300))
-  // 先清理markdown代码块包裹
-  let cleaned=r.text.replace(/```json\s*/gi,'').replace(/```\s*/g,'').trim()
-  
-  // 新增：强悍的提取逻辑，无视大模型的前后废话
-  const firstIdx = Math.min(
-      cleaned.indexOf('{') === -1 ? Infinity : cleaned.indexOf('{'),
-      cleaned.indexOf('[') === -1 ? Infinity : cleaned.indexOf('[')
-  );
-  const lastIdx = Math.max(cleaned.lastIndexOf('}'), cleaned.lastIndexOf(']'));
-  
-  if(firstIdx === Infinity || lastIdx === -1){console.log('[askAIJson] 未匹配到JSON');return null}
-  const jsonStr = cleaned.substring(firstIdx, lastIdx + 1);
-  
-  try{return JSON.parse(jsonStr)}catch(e){
-    console.log('[askAIJson] JSON解析失败:',e.message,jsonStr.slice(0,200))
-    // 尝试修复常见问题：末尾多余逗号
-    try{
-      const fixed=jsonStr.replace(/,\s*([}\]])/g,'$1')
-      return JSON.parse(fixed)
-    }catch(e2){return null}
-  }
+  const parsed=_parseJsonResponse(r.text)
+  if(parsed!==null)return parsed
+  window._lastAIErr='模型返回了无法解析的JSON：'+String(r.text).slice(0,300)
+  console.log('[askAIJson] JSON解析失败:',String(r.text).slice(0,200))
+  return null
 }
 // ===== 状态栏格式化 =====
 function _fmtStatus(raw, n) {
@@ -31978,10 +32010,10 @@ const snoopIcons={
 }
 
 // 生成角色手机内容（AI批量生成，减少API调用）
-async function genPhoneContent(charId){
+async function genPhoneContent(charId,apiOverride){
   const c=charList.find(x=>x.id===charId)
   if(!c)return null
-  const api=getApi()
+  const api=apiOverride||getApi()
   if(!api||!api.key)return null
 
   const pe=P()
@@ -32115,7 +32147,7 @@ ${recentChat.slice(-15000) || '暂无最近聊天'}
   }
 }`
 
-  return await askAIJson('只返回JSON，不要多余文字',prompt,12000)
+  return await askAIJson('只返回JSON，不要多余文字',prompt,12000,api)
 }
 
 
@@ -32238,7 +32270,7 @@ ${evidence?'【查岗发现】'+evidence:'【查岗发现】没发现跟别人�
 返回JSON：{"messages":["消息1","消息2"],"mood":"查岗后的心情"}`
 
   if(!isCurrent())return
-  const res=await askAIJson('只返回JSON',prompt,400,undefined,undefined,request?.signal)
+  const res=await askAIJson('只返回JSON',prompt,400,api,undefined,request?.signal)
   if(!isCurrent()||!res||!Array.isArray(res.messages)||!res.messages.length)return
 
   const arr=getMsgs(charId)
@@ -32466,11 +32498,11 @@ pages.snoopphone=()=>{
 
     if(!pd || !chatRes){
       const resPair = await Promise.all([
-        genPhoneContent(charId),
+        genPhoneContent(charId,api),
         (async()=>{
           if(!api||!api.key)return null
 
-          return await askAIJson('只返回JSON',`你是「${c.name}」。
+           return await askAIJson('只返回JSON',`你是「${c.name}」。
 ${worldBookText ? worldBookText + '\n\n' : ''}【你的完整人设】：
 ${c.personality||'暂无'}
 
@@ -32501,7 +32533,7 @@ ${recognizedContext ? '\n【你所知晓的关联情报】：\n' + recognizedCon
     {"from":"other","sender":"群成员名","text":"群发言"},
     {"from":"self","text":"你的发言"}
   ]}
-]}`,3000)
+ ]}`,3000,api)
       })()
     ])
       pd = resPair[0]
