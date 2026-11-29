@@ -229,6 +229,115 @@ test('Claude image conversion builds request blocks without mutating caller mess
   assert.deepEqual(messages, original);
 });
 
+test('stream bursts coalesce display updates and still deliver all final text for both providers', async () => {
+  for (const provider of ['openai', 'claude']) {
+    const chunks = [];
+    const events = Array.from({ length: 500 }, () => 'data: ' + JSON.stringify(provider === 'claude'
+      ? { type: 'content_block_delta', delta: { text: '字' } }
+      : { choices: [{ delta: { content: '字' } }] })).join('\n') + '\ndata: [DONE]\n';
+    let read = false;
+    const context = makeContext({
+      Date: class extends Date { static now() { return 1000; } },
+      fetch: async () => ({
+        ok: true,
+        headers: { get: () => 'text/event-stream' },
+        body: { getReader: () => ({
+          read: async () => read ? { done: true } : (read = true, { done: false, value: new TextEncoder().encode(events) }),
+          cancel: async () => {},
+        }) },
+      }),
+    });
+    const result = await context.callLLM({
+      api: { provider, key: 'test', model: 'test' }, messages: [], stream: true,
+      onChunk: text => chunks.push(text),
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.text, '字'.repeat(500));
+    assert.deepEqual(chunks, ['字', result.text]);
+  }
+});
+
+test('API timeout covers stalled response bodies and does not accept aborted partial replies', async () => {
+  for (const stream of [false, true]) {
+    let expire, signal, timerCleared = false, reading;
+    const started = new Promise(resolve => { reading = resolve; });
+    const context = makeContext({
+      setTimeout(fn) { expire = fn; return 1; },
+      clearTimeout() { timerCleared = true; },
+      fetch: async (_url, options) => {
+        signal = options.signal;
+        const stall = () => new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+          reading();
+        });
+        let first = true;
+        return {
+          ok: true, headers: { get: () => stream ? 'text/event-stream' : 'application/json' },
+          text: stall,
+          body: { getReader: () => ({
+            read: () => {
+              if (!first) return stall();
+              first = false;
+              return Promise.resolve({ done: false, value: new TextEncoder().encode('data: ' + JSON.stringify({ choices: [{ delta: { content: '未完成的回复'.repeat(10) } }] }) + '\n') });
+            },
+            cancel: async () => {},
+          }) },
+        };
+      },
+    });
+    const pending = context.callLLM({ api: { key: 'test', model: 'test' }, messages: [], stream, timeout: 1000 });
+    await started;
+    assert.equal(timerCleared, false, 'headers must not disable the timeout');
+    expire();
+    const result = await pending;
+    assert.equal(result.ok, false);
+    assert.match(result.err, /请求超时/);
+    assert.equal(signal.aborted, true);
+    assert.equal(timerCleared, true);
+  }
+});
+
+test('mislabeled SSE emits text before the connection closes, even with fragmented prefixes and UTF-8', async () => {
+  for (const type of ['text/plain', 'application/json', 'application/octet-stream', '']) {
+    let finish;
+    const tail = new Promise(resolve => { finish = resolve; });
+    let delivered;
+    const firstText = new Promise(resolve => { delivered = resolve; });
+    const bytes = new TextEncoder().encode('data: ' + JSON.stringify({ choices: [{ delta: { content: '你好，流式' } }] }) + '\r\n\r\n');
+    const parts = [bytes.slice(0, 2), bytes.slice(2, 5), ...Array.from(bytes.slice(5), byte => new Uint8Array([byte]))];
+    const chunks = [];
+    const context = makeContext({
+      fetch: async () => ({
+        ok: true, headers: { get: () => type },
+        text: () => assert.fail('must not wait for the complete response body'),
+        body: { getReader: () => ({
+          read: async () => parts.length ? { done: false, value: parts.shift() } : tail,
+          cancel: async () => {},
+        }) },
+      }),
+    });
+    const pending = context.callLLM({ api: { key: 'test', model: 'test' }, messages: [], stream: true,
+      onChunk(text) { chunks.push(text); delivered(text); },
+    });
+    assert.equal(await firstText, '你好，流式');
+    finish({ done: true });
+    assert.equal((await pending).text, '你好，流式');
+    assert.deepEqual(chunks, ['你好，流式']);
+  }
+});
+
+test('a JSON response to a streaming request still parses correctly after prefix inspection', async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify({ choices: [{ message: { content: '完整回复' } }] }));
+  const parts = [bytes.slice(0, 3), bytes.slice(3)];
+  const context = makeContext({ fetch: async () => ({
+    ok: true, headers: { get: () => 'application/json' },
+    body: { getReader: () => ({ read: async () => parts.length ? { done: false, value: parts.shift() } : { done: true } }) },
+  }) });
+  const result = await context.callLLM({ api: { key: 'test', model: 'test' }, messages: [], stream: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.text, '完整回复');
+});
+
 test('cache statistics include Claude cache-read and cache-creation tokens in totals', () => {
   const context = makeContext();
 

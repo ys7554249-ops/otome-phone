@@ -308,6 +308,25 @@ test('online chat sends after the shared deadline even with stalled avatar and v
   assert.match(parts.at(-1).text, /旧书店约好周五见面/);
 });
 
+test('offline replies also send after optional avatar and memory preparation stalls', async () => {
+  let expire, sent;
+  const { ctx, c } = harness({
+    setTimeout(fn, ms) { assert.equal(ms, 1200); expire = fn; return 1; },
+    clearTimeout() {},
+    _personaAvatarB64: () => new Promise(() => {}),
+    callLLM: async options => { sent = options; return { ok: true, text: '继续故事。' }; },
+  });
+  c.offlineMode = true;
+  ctx.embApi.key = 'test';
+  ctx.searchMemoryByVector = () => new Promise(() => {});
+  const reply = ctx.window.getSmartChatReply(['我们继续在书店聊天吧'], c);
+  await Promise.resolve();
+  assert.equal(sent, undefined);
+  expire();
+  assert.equal((await reply).text, '继续故事。');
+  assert.ok(sent);
+});
+
 test('online chat keeps a user attachment required when optional context times out', async () => {
   let expire, failImage, sent = false;
   const { ctx, c, messages } = harness({

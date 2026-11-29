@@ -28,7 +28,10 @@ function createHarness() {
     rollback:_rollbackChatReply,
     restoreRegeneration:_restoreChatRegeneration,
     requests:_chatRequestsInFlight,
-    regenerations:_chatRegenerationsInFlight
+    regenerations:_chatRegenerationsInFlight,
+    bindButton:_bindChatReplyButton,
+    bindStream:_bindChatStream,
+    listeners:_chatRequestListeners
   }`, context);
   return { api: context.api, messages };
 }
@@ -50,6 +53,105 @@ test('requests serialize per character while separate characters proceed indepen
   retry.finish();
   otherCharacter.finish();
   assert.equal(api.requests.size, 0);
+});
+
+test('reentering chat reconnects the reply button to the background request and permits stop then retry', () => {
+  const { api, messages } = createHarness();
+  messages.set('char-a', [{ from: 'u', text: '等你回复', replied: false }]);
+  const firstButton = {};
+  let request, calls = 0, released = 0;
+  const reply = () => {
+    calls++;
+    const original = messages.get('char-a');
+    const snapshot = original.map(m => ({ ...m }));
+    const tokens = api.snapshot(original);
+    request = api.begin('char-a', {
+      onCancel: () => api.rollback('char-a', snapshot, tokens),
+      onRelease: () => released++,
+    });
+  };
+  const leave = api.bindButton('char-a', firstButton, reply);
+  assert.equal(firstButton.textContent, '回复');
+  firstButton.onclick();
+  const previous = request;
+  assert.equal(firstButton.textContent, '停止');
+  leave();
+  assert.equal(api.listeners.size, 0);
+  assert.equal(previous.active, true, 'navigation keeps background generation running');
+  const nextButton = {};
+  const leaveAgain = api.bindButton('char-a', nextButton, reply);
+  assert.equal(nextButton.textContent, '停止');
+  nextButton.onclick();
+  assert.equal(previous.signal.aborted, true);
+  assert.equal(previous.active, false);
+  assert.equal(released, 1);
+  assert.equal(nextButton.textContent, '回复');
+  assert.equal(messages.get('char-a')[0].replied, false);
+  assert.equal(messages.get('char-a')[0]._replyRequestToken, undefined);
+  nextButton.onclick();
+  assert.equal(calls, 2);
+  assert.equal(request.active, true);
+  assert.equal(previous.finish(), false, 'late completion cannot release the new request');
+  assert.equal(previous.cancel(), false);
+  assert.equal(nextButton.textContent, '停止');
+  messages.get('char-a')[0].replied = true;
+  request.finish();
+  assert.equal(nextButton.textContent, '推进');
+  leaveAgain();
+});
+
+test('background completion updates the new page only and other characters remain independent', () => {
+  const { api } = createHarness();
+  const oldButton = {}, newButton = {}, otherButton = {};
+  const leave = api.bindButton('char-a', oldButton, () => {});
+  const pending = api.begin('char-a');
+  leave();
+  const leaveNew = api.bindButton('char-a', newButton, () => {});
+  const leaveOther = api.bindButton('char-b', otherButton, () => {});
+  assert.equal(newButton.textContent, '停止');
+  assert.equal(otherButton.textContent, '推进');
+  pending.finish();
+  assert.equal(newButton.textContent, '推进');
+  assert.equal(oldButton.textContent, '停止', 'detached page no longer receives state updates');
+  leaveNew();
+  leaveOther();
+  assert.equal(api.listeners.size, 0);
+});
+
+test('stream text survives leaving and reentering, follows the new page and ignores cancelled chunks', () => {
+  const { api } = createHarness();
+  function page() {
+    let typing;
+    const list = { scrollHeight: 100, scrollTop: 0, clientHeight: 100, querySelector: () => typing?.isConnected ? typing : null };
+    const append = () => (typing = {
+      isConnected: true, lastElementChild: { style: {}, textContent: '等待' },
+      remove() { this.isConnected = false; },
+    });
+    const leave = api.bindStream('char-a', list, append);
+    return { leave, get bubble() { return typing?.lastElementChild; }, get typing() { return typing; } };
+  }
+  const first = page();
+  const request = api.begin('char-a');
+  request.updatePartial('第一段');
+  assert.equal(first.bubble.textContent, '第一段');
+  first.leave();
+  first.typing.remove();
+  request.updatePartial('第一段\n后台第二段');
+  const second = page();
+  assert.equal(second.bubble.textContent, '第一段\n后台第二段');
+  request.updatePartial('完整流式文本');
+  assert.equal(second.bubble.textContent, '完整流式文本');
+  assert.equal(first.bubble.textContent, '第一段');
+  request.cancel();
+  assert.equal(second.typing.isConnected, false);
+  const retry = api.begin('char-a');
+  retry.updatePartial('新的回复');
+  request.updatePartial('迟到的旧回复');
+  assert.equal(second.bubble.textContent, '新的回复');
+  retry.finish();
+  assert.equal(second.typing.isConnected, false);
+  second.leave();
+  assert.equal(api.listeners.size, 0);
 });
 
 test('request timeout aborts work, calls recovery, and releases only its own locks', async () => {

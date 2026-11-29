@@ -3670,11 +3670,67 @@ function getMsgs(cid){
 const _chatRequestsInFlight=new Set()
 const _chatRegenerationsInFlight=new Set()
 const _chatRequestOwners=new Map()
+const _chatRequestListeners=new Map()
+function _notifyChatRequest(charId){
+  for(const fn of _chatRequestListeners.get(charId)||[]){
+    try{fn()}catch(error){console.error('[chat request state]',error)}
+  }
+}
+function _bindChatStream(charId,list,appendTyping){
+  let typing=null
+  const update=()=>{
+    const request=_chatRequestOwners.get(charId)
+    if(!request?.active){typing?.remove();typing=null;return}
+    if(!typing?.isConnected)typing=list.querySelector('#_typing')||appendTyping()
+    if(!request.partial)return
+    const atBottom=list.scrollHeight-list.scrollTop-list.clientHeight<150
+    const bubble=typing.lastElementChild
+    bubble.style.whiteSpace='pre-wrap'
+    bubble.style.wordBreak='break-word'
+    bubble.style.maxWidth='85vw'
+    bubble.textContent=request.partial
+    if(atBottom)list.scrollTop=list.scrollHeight
+  }
+  let listeners=_chatRequestListeners.get(charId)
+  if(!listeners){listeners=new Set();_chatRequestListeners.set(charId,listeners)}
+  listeners.add(update)
+  update()
+  return ()=>{
+    listeners.delete(update)
+    if(!listeners.size)_chatRequestListeners.delete(charId)
+  }
+}
+function _bindChatReplyButton(charId,button,reply){
+  const update=()=>{
+    const busy=!!_chatRequestOwners.get(charId)?.active
+    button.textContent=busy?'停止':getMsgs(charId).some(m=>m.from==='u'&&!m.replied)?'回复':'推进'
+    button.title=busy?'正在生成回复，点击停止后可重新回复':''
+  }
+  let listeners=_chatRequestListeners.get(charId)
+  if(!listeners){listeners=new Set();_chatRequestListeners.set(charId,listeners)}
+  listeners.add(update)
+  button.onclick=()=>{
+    const request=_chatRequestOwners.get(charId)
+    if(request?.active){request.cancel();return}
+    return reply()
+  }
+  update()
+  return ()=>{
+    listeners.delete(update)
+    if(!listeners.size)_chatRequestListeners.delete(charId)
+    button.onclick=null
+  }
+}
 let _chatRequestTokenCounter=0
-function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout,onRelease}={}){
+function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout,onCancel,onRelease}={}){
   if(!charId||_chatRequestOwners.has(charId))return null
   const controller=new AbortController()
-  const request={active:true,timer:null,finish:null,signal:controller.signal}
+  const request={active:true,timer:null,finish:null,signal:controller.signal,partial:''}
+  request.updatePartial=text=>{
+    if(!request.active||_chatRequestOwners.get(charId)!==request)return
+    request.partial=text
+    _notifyChatRequest(charId)
+  }
   _chatRequestOwners.set(charId,request)
   _chatRequestsInFlight.add(charId)
   if(regeneration)_chatRegenerationsInFlight.add(charId)
@@ -3686,11 +3742,20 @@ function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout
       if(regeneration)_chatRegenerationsInFlight.delete(charId)
     }
     try{if(onRelease)onRelease()}catch(error){console.error('[chat request release]',error)}
+    _notifyChatRequest(charId)
   }
   request.finish=()=>{
     if(!request.active)return false
     request.active=false
     finalize()
+    return true
+  }
+  request.cancel=()=>{
+    if(!request.active)return false
+    request.active=false
+    controller.abort()
+    try{if(onCancel)onCancel()}catch(error){console.error('[chat request cancel]',error)}
+    finally{finalize()}
     return true
   }
   if(timeoutMs>0){
@@ -3702,6 +3767,7 @@ function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout
       finally{finalize()}
     },timeoutMs)
   }
+  _notifyChatRequest(charId)
   return request
 }
 function _snapshotPendingUserMessages(messages){
@@ -4074,8 +4140,6 @@ async function callLLM(opt){
         r=await fetch(url,{method:'POST',headers,body,signal:controller.signal})
       }
     }
-    clearTimeout(timeoutId)
-
     if(!r.ok){
       const raw=await r.text()
       let d=null
@@ -4090,14 +4154,38 @@ async function callLLM(opt){
 
     countResponse=true
     // ===== 流式 SSE 解析 =====
-    const _isStream=_stream&&/event-stream|octet-stream/i.test(r.headers.get('content-type')||'')
+    let _isStream=_stream&&/event-stream/i.test(r.headers.get('content-type')||'')
+    let responseReader=null
+    const prefix=[]
+    // Some proxies label SSE as text/plain or application/json. Inspect the
+    // prefix incrementally and replay its bytes without waiting for EOF.
+    if(_stream&&!_isStream&&r.body?.getReader){
+      responseReader=r.body.getReader()
+      const probeDecoder=new TextDecoder()
+      let probe=''
+      while(probe.length<256){
+        const part=await responseReader.read()
+        prefix.push(part)
+        if(part.done)break
+        probe+=probeDecoder.decode(part.value,{stream:true})
+        const start=probe.trimStart()
+        if(/^(?:data:|event:|id:|retry:|:)/.test(start)){_isStream=true;break}
+        if(start&& !['data:','event:','id:','retry:',':'].some(field=>field.startsWith(start)))break
+      }
+    }
+    const readResponse=()=>prefix.length?Promise.resolve(prefix.shift()):responseReader.read()
     let fullText=''
     let _streamErr=''
     let _rawTail=''
     let _finishReason=''
     let _streamUsage=null
     if(!_isStream){
-      const raw=await r.text()
+      let raw=''
+      if(responseReader){
+        const decoder=new TextDecoder()
+        while(true){const part=await readResponse();if(part.done)break;raw+=decoder.decode(part.value,{stream:true})}
+        raw+=decoder.decode()
+      }else raw=await r.text()
       let d=null
       try{d=raw?JSON.parse(raw):null}catch(e){}
       if(!d){
@@ -4145,10 +4233,20 @@ async function callLLM(opt){
     }
     let usageTailTimer
     try{
-      const reader=r.body.getReader()
+      responseReader ||= r.body.getReader()
+      const reader={read:readResponse,cancel:()=>responseReader.cancel()}
       const decoder=new TextDecoder()
       let buf=''
       let ended=false
+      let lastChunkAt=0, renderedLength=0
+      const reportStream=(force=false)=>{
+        if(!opt.onChunk||controller.signal.aborted||renderedLength===fullText.length)return
+        const time=Date.now()
+        if(!force&&renderedLength&&time-lastChunkAt<50)return
+        lastChunkAt=time
+        renderedLength=fullText.length
+        opt.onChunk(fullText)
+      }
 
       const consumeLine=line=>{
         const t=line.trim()
@@ -4184,7 +4282,7 @@ async function callLLM(opt){
 
           if(delta){
             fullText+=delta
-            if(opt.onChunk) opt.onChunk(fullText)
+            reportStream()
           }
 
           if(!isClaude && j.choices?.some(ch=>ch.finish_reason)){
@@ -4215,8 +4313,10 @@ async function callLLM(opt){
       }
 
       if(ended) reader.cancel().catch(()=>{})
+      if(!_streamErr) reportStream(true)
     }catch(streamErr){
       console.warn('[callLLM] 流式读取中断，已收集部分文本:',fullText.length,'字符',streamErr)
+      if(controller.signal.aborted) throw streamErr
       if(fullText.length>20) return {ok:true,text:fullText}
       throw streamErr
     }finally{
@@ -4265,6 +4365,7 @@ ${reason}）`
 
     return {ok:false,err:msg,text:msg}
   }finally{
+    clearTimeout(timeoutId)
     if(countResponse)_recordModelUsage(responseUsage,usageModel)
     if(opt.signal)opt.signal.removeEventListener('abort',abortFromCaller)
   }
@@ -10242,12 +10343,11 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     })().catch(()=>null);
     const semanticSearch = memoryQuery.length>5&&embApi.key
       ? searchMemoryByVector(c.id,memoryQuery.slice(0,500),5) : [];
-    // Online replies keep whichever optional inputs are ready at the shared deadline.
+    // Both chat modes keep whichever optional inputs are ready at the shared deadline.
     const prepared = [];
     const preparation = Promise.all([personaAvatar, characterAvatar, semanticSearch].map((task,index)=>
       Promise.resolve(task).then(value=>{prepared[index]=value},()=>{})));
-    if(c.offlineMode) await preparation;
-    else {
+    {
       let timer;
       try { await Promise.race([preparation,new Promise(resolve=>{timer=setTimeout(resolve,1200)})]); }
       finally { clearTimeout(timer); }
@@ -13286,7 +13386,7 @@ ${bubbleContent}${toolsHtml}</div>
   
   // 🌟 动态修改按钮文字
   const repBtn = $('#_creply')
-  if(repBtn) repBtn.textContent = nd ? '回复' : '推进'
+  if(repBtn) repBtn.textContent = _chatRequestsInFlight.has(c.id)?'停止':nd?'回复':'推进'
 }
 
   $('#_chatback').onclick=()=>render('msglist')
@@ -14915,6 +15015,10 @@ ${ctxMsgs}
        }
       const request=_beginChatRequest(targetCharId,{
         regeneration:true,
+        onCancel:()=>{
+          _restoreRegen()
+          if(activeCharId===targetCharId&&document.getElementById('_msglist'))render('chat')
+        },
         onTimeout:()=>{
           try{_restoreRegen()}catch(error){console.error('[regenerate timeout rollback]',error)}
           try{if(_regenTp)_regenTp.remove()}catch(error){}
@@ -14936,33 +15040,14 @@ ${ctxMsgs}
       if(!request.active)return
       
       const _mlRegen=document.getElementById('_msglist')
-      const _typingRegen=ce('div');_typingRegen.id='_typing'
+      const _typingRegen=_mlRegen?.querySelector('#_typing')||ce('div');_typingRegen.id='_typing'
       _regenTp=_typingRegen
       _typingRegen.style.cssText='display:flex;align-items:flex-end;gap:8px;animation:fadeIn .3s'
       _typingRegen.innerHTML=`<div style="flex-shrink:0">${avatarEl(c.avatar,32)}</div><div style="padding:10px 14px;border-radius:18px 18px 18px 4px;background:${isN()?'rgba(255,255,255,.06)':'rgba(255,255,255,.66)'};font-size:13px;color:var(--ink-l)"><span style="animation:typing 1.2s infinite">·</span><span style="animation:typing 1.2s .2s infinite">·</span><span style="animation:typing 1.2s .4s infinite">·</span></div>`
       if(_mlRegen&&activeCharId===targetCharId){_mlRegen.appendChild(_typingRegen);_mlRegen.scrollTop=_mlRegen.scrollHeight}
       const typing=_typingRegen;
-      const _stBubble=typing.lastElementChild
       const _stStream=store.get('streamDisplay',true)
-      let _sUS1=false,_sUS1_raf=false
-      const aiRes=await window.getSmartChatReply(userTexts, c, _stStream?(partial)=>{
-        if(_stBubble&&partial&&activeCharId===targetCharId&&_stBubble.isConnected){
-          const _cp=partial;if(!_cp)return
-          const _sLines=(!c.offlineMode&&_cp.includes('\n'))?_cp.split('\n').map(l=>l.trim()).filter(l=>l):null
-          if(_sLines&&_sLines.length>1){
-            _stBubble.style.cssText='display:flex;flex-direction:column;gap:8px;max-width:85vw'
-            _stBubble.innerHTML=_sLines.map(l=>`<div style="padding:10px 14px;border-radius:18px 18px 18px 4px;background:${isN()?'rgba(255,255,255,.08)':'rgba(255,255,255,.75)'};font-size:13px;color:${isN()?'#e7d8e8':'var(--ink)'};line-height:1.8;word-break:break-word;align-self:flex-start">${escHtml(l)}</div>`).join('')
-          }else{
-            _stBubble.style.cssText='padding:10px 14px;border-radius:18px 18px 18px 4px;background:'+(isN()?'rgba(255,255,255,.08)':'rgba(255,255,255,.75)')+';font-size:13px;color:'+(isN()?'#e7d8e8':'var(--ink)')+';line-height:1.8;white-space:pre-wrap;word-break:break-word;max-width:85vw'
-            _stBubble.textContent=_cp
-          }
-          const _mlNow=document.getElementById('_msglist')
-          if(_mlNow){
-            if(!_sUS1&&_mlNow.scrollHeight-_mlNow.scrollTop-_mlNow.clientHeight>150)_sUS1=true
-            if(!_sUS1&&!_sUS1_raf){_sUS1_raf=true;requestAnimationFrame(()=>{_sUS1_raf=false;if(_mlNow)_mlNow.scrollTop=_mlNow.scrollHeight})}
-          }
-        }
-      }:null,{signal:request.signal,history:_rgSnapMsgs.slice(0,userStart),userMessages:turnUsers});
+      const aiRes=await window.getSmartChatReply(userTexts, c, _stStream?request.updatePartial:null,{signal:request.signal,history:_rgSnapMsgs.slice(0,userStart),userMessages:turnUsers});
       if(!request.active)return
       let reply=aiRes.text;
       const thoughts=aiRes.thoughts;
@@ -15062,6 +15147,8 @@ let bubbleStyle = isOnlySticker
   }
 
   const appendTyping=()=>{
+    const existing=ml.querySelector('#_typing')
+    if(existing)return existing
     const tp=ce('div');tp.id='_typing'
     tp.style.cssText='display:flex;align-items:flex-end;gap:8px;animation:fadeIn .3s'
     tp.innerHTML=`
@@ -15074,6 +15161,7 @@ let bubbleStyle = isOnlySticker
     `
     ml.appendChild(tp);ml.scrollTop=ml.scrollHeight;return tp
   }
+  _setPageTeardown(_bindChatStream(c.id,ml,appendTyping))
 
         const appendReplyBubble=(text, timeStr, isFailed = false, thoughts = '')=>{
   const n = isN();  // 获取当前夜间模式状态
@@ -15427,6 +15515,7 @@ if(pendingTokens.length)saveMsgs(targetCharId,startingMessages)
 let typing=null
 let replyCommitted=false
 const request=_beginChatRequest(targetCharId,{
+  onCancel:()=>{if(!replyCommitted)_rollbackChatReply(targetCharId,messageSnapshot,pendingTokens)},
   onTimeout:()=>{
     try{_rollbackChatReply(targetCharId,messageSnapshot,pendingTokens)}catch(error){console.error('[chat reply timeout rollback]',error)}
     try{if(typing)typing.remove()}catch(error){}
@@ -15442,7 +15531,6 @@ sending=true
 const _stStream2=store.get('streamDisplay',true)
 try{
 typing=appendTyping()
-const _stBubble2=typing.lastElementChild
 
 // 🌟 核心修改：如果你没发消息，AI会自己推进生活轨迹！
 let texts = [];
@@ -15459,25 +15547,7 @@ if(!pending.length){
 
 let aiRes, reply, thoughts;
 try {
-  let _sUS2=false,_sUS2_raf=false
-  aiRes=await window.getSmartChatReply(texts, c, _stStream2?(partial)=>{
-      if(_stBubble2&&partial&&activeCharId===targetCharId&&_stBubble2.isConnected){
-        const _cp2=partial;if(!_cp2)return
-        const _sLines2=(!c.offlineMode&&_cp2.includes('\n'))?_cp2.split('\n').map(l=>l.trim()).filter(l=>l):null
-        if(_sLines2&&_sLines2.length>1){
-          _stBubble2.style.cssText='display:flex;flex-direction:column;gap:8px;max-width:85vw'
-          _stBubble2.innerHTML=_sLines2.map(l=>`<div style="padding:10px 14px;border-radius:18px 18px 18px 4px;background:${isN()?'rgba(255,255,255,.08)':'rgba(255,255,255,.75)'};font-size:13px;color:${isN()?'#e7d8e8':'var(--ink)'};line-height:1.8;word-break:break-word;align-self:flex-start">${escHtml(l)}</div>`).join('')
-        }else{
-          _stBubble2.style.cssText='padding:10px 14px;border-radius:18px 18px 18px 4px;background:'+(isN()?'rgba(255,255,255,.08)':'rgba(255,255,255,.75)')+';font-size:13px;color:'+(isN()?'#e7d8e8':'var(--ink)')+';line-height:1.8;white-space:pre-wrap;word-break:break-word;max-width:85vw'
-          _stBubble2.textContent=_cp2
-        }
-        const _ml2=document.getElementById('_msglist')
-        if(_ml2){
-          if(!_sUS2&&_ml2.scrollHeight-_ml2.scrollTop-_ml2.clientHeight>150)_sUS2=true
-          if(!_sUS2&&!_sUS2_raf){_sUS2_raf=true;requestAnimationFrame(()=>{_sUS2_raf=false;if(_ml2)_ml2.scrollTop=_ml2.scrollHeight})}
-        }
-      }
-    }:null,{signal:request.signal})
+  aiRes=await window.getSmartChatReply(texts, c, _stStream2?request.updatePartial:null,{signal:request.signal})
   if(!request.active)return
   reply=aiRes.text
   thoughts=aiRes.thoughts
@@ -16274,6 +16344,11 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
       if(activeCharId===targetCharId)appendUserBubble(userText,timeStr)
       let tp=null
       const request=_beginChatRequest(targetCharId,{
+        onCancel:()=>{
+          const current=getMsgs(targetCharId)
+          _finishPendingUserMessages(current,pendingTokens,false)
+          saveMsgs(targetCharId,current)
+        },
         onTimeout:()=>{
           const current=getMsgs(targetCharId)
           _finishPendingUserMessages(current,pendingTokens,false)
@@ -16293,7 +16368,7 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
       sending=true
       try{
       tp=appendTyping()
-            const aiRes=await window.getSmartChatReply(aiPrompt, c, null, {signal:request.signal})
+            const aiRes=await window.getSmartChatReply(aiPrompt, c, store.get('streamDisplay',true)?request.updatePartial:null, {signal:request.signal})
       if(!request.active)return
       if(aiRes && aiRes.err){
         try{if(tp)tp.remove()}catch(e){}
@@ -17934,7 +18009,7 @@ if(activeCharId===targetCharId)render('chat')
   }
 
   addBtn.onclick=addMsg
-  replyBtn.onclick=doReply
+   _setPageTeardown(_bindChatReplyButton(c.id,replyBtn,doReply))
   inp.addEventListener('input',()=>{inp.style.height='auto';inp.style.height=Math.min(inp.scrollHeight,100)+'px'})
   let _addLock=false
   inp.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();if(_addLock)return;_addLock=true;setTimeout(()=>{_addLock=false},400);addMsg()}}
