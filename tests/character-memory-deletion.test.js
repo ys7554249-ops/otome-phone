@@ -46,6 +46,60 @@ function harness(extra = {}) {
   return { ctx, c, messages, db, notices };
 }
 
+test('history recovery includes earliest legacy messages and splits long messages without truncation', async () => {
+  const prompts = [], progress = [];
+  const { ctx, c, messages } = harness({ callLLM: async options => {
+    prompts.push(options.messages[0].content);
+    return { ok: true, text: `合并记忆${prompts.length}` };
+  } });
+  messages.set(c.id, [
+    { from: 'system', isSystem: true, text: '忽略系统' },
+    { from: 'u', text: '最早的用户约定' },
+    { from: 'c', text: '长'.repeat(25000) + '末尾约定' },
+    ...Array.from({ length: 40 }, (_, i) => ({ from: 'c', text: `后续${i}` })),
+    { from: 'u', image: 'image-only' },
+  ]);
+  assert.equal(ctx.getMemoryHistory(c.id).total, 43);
+  assert.equal(ctx.getMemoryHistory(c.id).records.length, 42);
+  assert.equal(await ctx.summarizeMemoryHistory(c.id, 'all', (...args) => progress.push(args)), true);
+  assert.equal(prompts.length, 3);
+  assert.match(prompts[0], /最早的用户约定/);
+  assert.match(prompts.at(-1), /末尾约定/);
+  assert.match(prompts[1], /合并记忆1/);
+  assert.doesNotMatch(prompts.join(''), /忽略系统/);
+  assert.equal(ctx.getCharMemory(c.id).summary, '合并记忆3');
+  assert.deepEqual(progress.at(-1), [3, 3, 42]);
+});
+
+test('history recovery keeps original memory if a later batch fails and allows retry', async () => {
+  let calls = 0;
+  const { ctx, c, messages } = harness({ callLLM: async () => ++calls === 2
+    ? { ok: false, err: '请求失败' } : { ok: true, text: '恢复结果' } });
+  const mem = ctx.getCharMemory(c.id);
+  mem.summary = '原记忆';
+  messages.set(c.id, [{ from: 'c', text: '长'.repeat(13000) }]);
+  assert.equal(await ctx.summarizeMemoryHistory(c.id), false);
+  assert.equal(mem.summary, '原记忆');
+  assert.equal(await ctx.summarizeMemoryHistory(c.id), true);
+  assert.equal(mem.summary, '恢复结果');
+});
+
+test('history recovery respects selected count and does not overwrite concurrent manual edits', async () => {
+  let finish, prompt;
+  const { ctx, c, messages } = harness({ callLLM: options => {
+    prompt = options.messages[0].content;
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  messages.set(c.id, [{ from: 'u', text: '较早消息' }, { from: 'c', text: '最新消息' }]);
+  const pending = ctx.summarizeMemoryHistory(c.id, '1');
+  assert.match(prompt, /最新消息/);
+  assert.doesNotMatch(prompt, /较早消息/);
+  ctx.getCharMemory(c.id).summary = '手动修改';
+  finish({ ok: true, text: '过期结果' });
+  assert.equal(await pending, false);
+  assert.equal(ctx.getCharMemory(c.id).summary, '手动修改');
+});
+
 test('manual extraction uses a surviving legacy turn and saves before optional table extraction finishes', async () => {
   let prompt;
   const { ctx, c, messages } = harness({
