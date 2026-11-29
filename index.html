@@ -4394,17 +4394,17 @@ function _aiErrTail(){
 }
 
 // 快捷版：只要文本
-async function askAI(system,userMsg,maxTokens,api,timeout,onChunk){
+async function askAI(system,userMsg,maxTokens,api,timeout,onChunk,signal){
   const autoTimeout = timeout || Math.max(60000, Math.min(180000, (maxTokens||300)*30))
-  const r=await callLLM({api,system,messages:[{role:'user',content:userMsg}],maxTokens:maxTokens||300,timeout:autoTimeout,onChunk})
+  const r=await callLLM({api,system,messages:[{role:'user',content:userMsg}],maxTokens:maxTokens||300,timeout:autoTimeout,onChunk,signal})
   return r.text
 }
 
 // 快捷版：要JSON
-async function askAIJson(system,userMsg,maxTokens,api,timeout){
+async function askAIJson(system,userMsg,maxTokens,api,timeout,signal){
   // 生成长文本时自动加长超时（每 1000 token 给 30 秒，最少 60 秒）
   const autoTimeout = timeout || Math.max(60000, Math.min(180000, (maxTokens||400)*30))
-  const r=await callLLM({api,system:system||'只返回JSON',messages:[{role:'user',content:userMsg}],maxTokens:maxTokens||400,timeout:autoTimeout})
+  const r=await callLLM({api,system:system||'只返回JSON',messages:[{role:'user',content:userMsg}],maxTokens:maxTokens||400,timeout:autoTimeout,signal})
   if(!r.ok){
     window._lastAIErr=String(r.err||r.text||'').replace(/^（|）$/g,'').trim()
     console.warn('[askAIJson] LLM失败:',r.text)
@@ -5337,6 +5337,50 @@ ${_fillCharUser(card.template||'',c)}
 
 // TTS语音
 function _ttsErrMsg(msg){ window._lastTTSErr=msg; try{console.warn('[tts]',msg)}catch(e){} return null }
+// 本地启发式：无署名引号默认属于主角色；明确其他署名/心理活动则不读。
+function chatTtsText(m,c,offline){
+  let text=String(m.text||'').replace(/\[语音\]/g,'').trim()
+  if(m.isCard||m._isCard||/^\s*\[小剧场\]/.test(text)) return ''
+  if(!offline) return text
+  text=text.replace(/<!--[\s\S]*?-->/g,'').replace(/```[\s\S]*?```/g,'')
+  // HTML 后可能还有卡片的脚本/文本，保守舍弃从首个标签开始的整个尾部。
+  text=text.split(/<\/?[a-z][^>]*>|\[(?:小剧场|(?:对方|我的?)消息[|｜])/i)[0]
+  text=text.replace(/\{\{char\}\}/gi,c.name||'').replace(/\{\{user\}\}/gi,P().name||'用户')
+  const clean=s=>s.replace(/[（(][^）)]*[）)]/g,'').replace(/\*[^*]*\*/g,'').trim()
+  // 明确语音消息已由生成路径提取，不能要求其再次包含引号。
+  if(/^\s*\[语音\]/.test(m.text||'')) return clean(text)
+  const result=[]
+  const mental=/心想|暗想|想着|想到|心里|心中|内心|默念|腹诽|心理|想道/
+  const isMain=name=>!!c.name&&name.trim()===c.name.trim()
+  for(const line of text.replace(/\*\*|__/g,'').split(/\n/)){
+    let speaker=null, last=0, match, thinking=false
+    const quotes=/“([^”]*)”|"([^"\n]*)"|「([^」]*)」|『([^』]*)』/g
+    const prefix=line.match(/^\s*([^：:"“「『。！？!?，,]{1,30})\s*[:：]\s*/)
+    if(prefix) speaker=isMain(prefix[1])
+    if(prefix&&!/[“"「『]/.test(line)){
+      const speech=line.slice(prefix[0].length)
+      if(speaker&&!mental.test(prefix[1])&&!/[:：]/.test(speech)) result.push(clean(speech))
+      continue
+    }
+    while((match=quotes.exec(line))){
+      const before=line.slice(last,match.index)
+      const context=before.split(/[。！？!?]/).at(-1)
+      const label=context.match(/([^\s，,：:"“”「」『』]{1,30})\s*[:：]\s*$/)
+      const said=context.match(/([^\s，,：:"“”「」『』]{1,20}?)(?:轻声|低声|笑着|微笑着|缓缓)?(?:说道|问道|答道|回答|说|问|喊道|喊|道)\s*[:：，,]?\s*$/)
+      if(said) speaker=isMain(said[1])
+      else if(label) speaker=isMain(label[1])
+      if(mental.test(context)) thinking=true
+      else if(label||said) thinking=false
+      const after=line.slice(quotes.lastIndex).split(/[。！？!?\n]/)[0]
+      const attribution=after.match(/^\s*[，,]?\s*([^\s，,：:"“”「」『』]{1,20}?)(?:轻声|低声|笑着)?(?:说道|问道|答道|说|问)(?:[，,：:]|$)/)
+      if(attribution&&!/[“"「『]/.test(after)) speaker=isMain(attribution[1])
+      const value=clean(match.slice(1).find(v=>v!==undefined)||'')
+      if(speaker!==false&&!thinking&&!/^\s*[，,]?\s*(?:我|他|她|你)?(?:心想|暗想|在心里|心里|默念)/.test(after)&&value) result.push(value)
+      last=quotes.lastIndex
+    }
+  }
+  return result.filter(Boolean).join('\n')
+}
 // 长文本按句子切块，逐块合成，避免服务商单次长度上限直接报错
 function splitTtsText(text,max){
   max=max||300
@@ -11076,7 +11120,7 @@ const radius=bubbleVisual.borderRadius
     <div class="_readmind" data-idx="${idx}" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">读心</div>
     <div class="_quoteact" data-name="${escHtml(c.name)}" data-text="${encodeURIComponent(m.text)}" style="font-size:9px;color:var(--ink-l);cursor:pointer;opacity:.8">引用</div>
     <div class="_paiyipai" data-name="${escHtml(c.name)}" style="font-size:9px;color:var(--rose-d);cursor:pointer;opacity:.8">拍一拍</div>
-    <div class="_playtts" data-text="${encodeURIComponent(m.text)}" style="cursor:pointer;opacity:.5">${I.play(n?'#c8a8d0':'var(--rose)',13)}</div>
+    <div class="_playtts" data-text="${encodeURIComponent(m.text)}" data-tts-text="${encodeURIComponent(chatTtsText(m,c,_msgIsOffline(m)))}" style="cursor:pointer;opacity:.5">${I.play(n?'#c8a8d0':'var(--rose)',13)}</div>
     <div class="_regen" data-idx="${idx}" style="font-size:9px;color:${n?'#c8a8d0':'var(--rose-d)'};cursor:pointer;opacity:.6">重说</div>
     <div class="_msgdel" data-idx="${idx}" style="font-size:9px;color:#c47a7a;cursor:pointer;opacity:.7">删除</div>
   </div>
@@ -12545,7 +12589,7 @@ if(_htmlCardHit){
         const info=txt.replace('[语音]','').trim()
         bubbleContent=`
           <div style="border-radius:${radius};overflow:hidden;width:${Math.min(232,88+Math.floor(info.length/4)*11)}px">
-            <div class="_playtts _voicebubble" data-text="${encodeURIComponent(info)}" style="background:${isU?(n?'rgba(200,160,220,.22)':'rgba(245,213,222,.65)'):(n?'rgba(255,255,255,.1)':'rgba(255,255,255,.8)')};padding:10px 14px;display:flex;align-items:center;gap:10px;cursor:pointer">
+            <div class="_playtts _voicebubble" data-text="${encodeURIComponent(info)}" data-tts-text="${encodeURIComponent(chatTtsText(m,c,_msgIsOffline(m)))}" style="background:${isU?(n?'rgba(200,160,220,.22)':'rgba(245,213,222,.65)'):(n?'rgba(255,255,255,.1)':'rgba(255,255,255,.8)')};padding:10px 14px;display:flex;align-items:center;gap:10px;cursor:pointer">
               ${I.voicewave(n?'#d8a8c0':'var(--rose-d)',18)}
               <div style="flex:1;height:24px;display:flex;align-items:center;gap:2px">${[...Array(12)].map((_,j)=>`<div style="width:2.5px;height:${4+Math.random()*16}px;border-radius:2px;background:${n?'rgba(216,168,192,.4)':'rgba(232,160,180,.35)'}"></div>`).join('')}</div>
               <div style="font-size:10px;color:${n?'#b8a8c8':'var(--ink-l)'}">${Math.floor(info.length/4)+1}"</div>
@@ -15017,7 +15061,8 @@ ${ctxMsgs}
     if(btn){
       if(btn._isLoading) return; // 如果正在加载中，防止疯狂连点
       
-      const text=decodeURIComponent(btn.dataset.text||'');
+      const text=decodeURIComponent(btn.dataset.ttsText??btn.dataset.text??'');
+      if(!text.trim()){showToast('这条消息没有可识别的角色对白');return;}
       if(!ttsApi.key){showToast('未配置语音 API（设置 → 语音）\n长按这条语音可以转文字');return;}
       
       // 记录原始图标，并变成紫粉色转圈圈
@@ -15852,7 +15897,7 @@ if(typing.parentElement) typing.remove()
 
       const voiceMatch = line.match(/[\[(（【][^\])）】]*语音[^\])）】]*[\])）】][:：]?\s*["「『“]?([^"」』”]+)["」』”]?/);
       if(line.includes('[语音回复]') || voiceMatch){
-        let voiceText = '';
+        let voiceText = '', voiceSource = '';
         if(line.includes('[语音回复]')){
           voiceText = line.replace(/.*\[语音回复\]/,'').trim();
         } else if (voiceMatch) {
@@ -15861,10 +15906,16 @@ if(typing.parentElement) typing.remove()
         
         // 如果AI把台词挤到了下一行，强行合并
         if(!voiceText && idx + 1 < lines.length) {
-            voiceText = lines[idx + 1].replace(/^[ "「『“]+|[ "」』”]+$/g, '').trim();
+            voiceSource = lines[idx + 1];
+            voiceText = voiceSource.replace(/^[ "「『“]+|[ "」』”]+$/g, '').trim();
             lines[idx + 1] = ''; // 掏空下一行
         }
         
+        if(voiceText && c.offlineMode){
+          // 带语音标记的小说仍先抽对白，避免先截断引号或把旁白包装成已提取语音。
+          const source=voiceSource||line.replace(/[\[(（【][^\])）】]*语音[^\])）】]*[\])）】][:：]?\s*/,'').trim()
+          voiceText=chatTtsText({text:/[“"「『：:]|心想|心里|内心|暗想/.test(source)?source:'[语音] '+voiceText},c,true)
+        }
         if(voiceText) {
           if(voiceText.length > 25) voiceText = voiceText.slice(0, 25); // 限制最长不超过25字
           processedLines.push({text:`[语音] ${voiceText}`, from:'c', doTts:true});
@@ -15926,8 +15977,8 @@ if(!c.offlineMode && ttsApi.key && ttsApi.autoVoice && store.get('autoVoiceEnabl
 
 
 
-      if(shouldTts&&ttsApi.key){
-         const ttsText=finalText.replace(/\[语音\]\s*/,'')
+      const ttsText=shouldTts?chatTtsText(_msgObj,c,_msgObj.mode==='offline'):''
+      if(shouldTts&&ttsApi.key&&ttsText){
          _msgObj._memoryId ||= uid()
          genTTS(ttsText,c.voiceId?{voice:c.voiceId,voiceId:c.voiceId}:null).then(url=>{
            if(!url||!_msgObj._memoryId) return
@@ -22980,7 +23031,7 @@ pages.settings=()=>{
 
   if($('#_sw_autoimg'))$('#_sw_autoimg').onchange=function(){store.set('autoImageEnabled',this.checked)}
 if($('#_sw_autovoice'))$('#_sw_autovoice').onchange=function(){store.set('autoVoiceEnabled',this.checked)}
-if($('#_sw_autobgmsg'))$('#_sw_autobgmsg').onchange=function(){store.set('autoBgMsgEnabled',this.checked)}
+if($('#_sw_autobgmsg'))$('#_sw_autobgmsg').onchange=function(){store.set('autoBgMsgEnabled',this.checked);if(!this.checked)_cancelAutoMessages()}
 if($('#_sw_automoment'))$('#_sw_automoment').onchange=function(){store.set('autoMomentEnabled',this.checked)}
 if($('#_sw_stream'))$('#_sw_stream').onchange=function(){store.set('streamDisplay',this.checked)}
 body.querySelectorAll('._povopt').forEach(el=>{el.onclick=()=>{store.set('callPov',el.dataset.v);body.querySelectorAll('._povopt').forEach(e2=>{e2.style.background='rgba(255,255,255,.55)';e2.style.border='1px solid transparent'});el.style.background='rgba(245,213,222,.45)';el.style.border='1.5px solid var(--rose)'}})
@@ -32069,7 +32120,41 @@ ${recentChat.slice(-15000) || '暂无最近聊天'}
 
 
 // 角色查岗（角色主动查你的岗）
-async function triggerCharCheckup(charId){
+const _autoMessageRequests=new Map()
+function _cancelAutoMessages(){
+  for(const request of _autoMessageRequests.values())request.cancel()
+}
+function _autoMessageHistory(msgs){
+  return JSON.stringify(msgs.map(m=>[m.id,m.from,m.text,m.time,m.ts]))
+}
+async function _runAutoMessage(charId,send){
+  if(!store.get('autoBgMsgEnabled',false)||document.getElementById('_msglist'))return
+  const c=getMyChars().find(c=>c.id===charId&&!c.isDeleted&&!c.isBlocked)
+  if(!c)return
+  const msgs=getMsgs(charId)
+  const last=msgs[msgs.length-1]
+  const lastUser=msgs.map(m=>m.from).lastIndexOf('u')
+  // Reading a proactive message does not count as answering it. Include legacy checkups.
+  if(msgs.slice(lastUser+1).some(m=>m.isBgInitiated||m._checkup))return
+  if(last&&last.from==='c'&&!last.read)return
+  if(last&&Date.now()-_msgTimeMs(last)<1800000)return
+  const attemptKey='autoMessageAttempt:'+charId
+  if(Date.now()-store.get(attemptKey,0)<1800000)return
+  const snapshot=_autoMessageHistory(msgs)
+  const request=_beginChatRequest(charId,{timeoutMs:60000,onRelease:()=>{
+    if(_autoMessageRequests.get(charId)===request)_autoMessageRequests.delete(charId)
+  }})
+  if(!request)return
+  _autoMessageRequests.set(charId,request)
+  const isCurrent=()=>request.active&&store.get('autoBgMsgEnabled',false)
+    &&getMyChars().some(c=>c.id===charId&&!c.isDeleted&&!c.isBlocked)
+    &&_autoMessageHistory(getMsgs(charId))===snapshot
+  try{
+    store.set(attemptKey,Date.now())
+    await send(request,isCurrent)
+  }finally{request.finish()}
+}
+async function triggerCharCheckup(charId,request,isCurrent=()=>true){
   const c=charList.find(x=>x.id===charId)
   if(!c)return
   const api=getApi()
@@ -32152,16 +32237,23 @@ ${evidence?'【查岗发现】'+evidence:'【查岗发现】没发现跟别人�
 不要用emoji，像真人发微信。每条消息至少10个字，说完整的话。
 返回JSON：{"messages":["消息1","消息2"],"mood":"查岗后的心情"}`
 
-  const res=await askAIJson('只返回JSON',prompt,400)
-  if(!res||!res.messages||!res.messages.length)return
+  if(!isCurrent())return
+  const res=await askAIJson('只返回JSON',prompt,400,undefined,undefined,request?.signal)
+  if(!isCurrent()||!res||!Array.isArray(res.messages)||!res.messages.length)return
 
   const arr=getMsgs(charId)
   const ts=ftime(now())
   const checkup={evidence:evidence||'',fighting:_isFighting};
+  const seen=new Set(arr.filter(m=>m.from==='c').slice(-30).map(m=>m.text))
+  const originalLength=arr.length
   res.messages.forEach(msg=>{
     const _t=_stripSelfPrefix(msg,c)
-    if(_t)arr.push({from:'c',text:_t,time:ts,read:false,mode:'online',_checkup:checkup})
+    if(_t&&!seen.has(_t)){
+      seen.add(_t)
+      arr.push({from:'c',text:_t,time:ts,ts:Date.now(),read:false,mode:'online',_checkup:checkup,isBgInitiated:!!request})
+    }
   })
+  if(arr.length===originalLength)return
   if(res.mood){c.mood=res.mood}
   saveCharList()
   saveMsgs(charId,arr)
@@ -32171,7 +32263,7 @@ ${evidence?'【查岗发现】'+evidence:'【查岗发现】没发现跟别人�
   addMemoryEvent(charId,`（查岗）主动找用户查岗${_evtMood}，${evidence?'发现了一些蛛丝马迹':'没发现跟别人有可疑互动'}。`,'checkup')
 
   // 通知
-  showBgNotification(c,res.messages[0])
+  showBgNotification(c,arr[originalLength].text)
 }
 
 // 被抓包处理
@@ -32995,7 +33087,7 @@ function startAutoCheckup(){
     if(!myChars.length) return
     const c = myChars[Math.floor(Math.random()*myChars.length)]
     store.set('lastAutoCheckup', Date.now())
-    triggerCharCheckup(c.id)
+    _runAutoMessage(c.id,(request,isCurrent)=>triggerCharCheckup(c.id,request,isCurrent)).catch(()=>{})
   }, 60000)
 }
 
@@ -37140,42 +37232,40 @@ enableBackgroundKeepAlive();
 
 let _bgTimer=null
 let _lastBgCheck=Date.now()
-let _bgSending=false
 
 function startBackgroundMessages(){
   if(_bgTimer)clearInterval(_bgTimer)
   _bgTimer=setInterval(async()=>{
     // 检查角色主动消息开关
-    if(!store.get('autoBgMsgEnabled',false))return
+    if(!store.get('autoBgMsgEnabled',false)){_cancelAutoMessages();return}
 
     // 只在非聊天页时触发
     if(document.getElementById('_msglist'))return
     // 每次间隔至少 25 分钟（1500000毫秒），符合真实活人习惯
     if(Date.now()-_lastBgCheck<1500000)return
-    if(_bgSending)return
     _lastBgCheck=Date.now()
-    _bgSending=true
 
     const api=getApi()
-    if(!api||!api.key){_bgSending=false;return}
+    if(!api||!api.key)return
     
     // 随机选一个角色
     const myChars=getMyChars().filter(c=>!c.isDeleted&&!c.isBlocked)
-    if(!myChars.length){_bgSending=false;return}
+    if(!myChars.length)return
     
     // 40% 概率触发发消息
-    if(Math.random()>0.4){_bgSending=false;return}
+    if(Math.random()>0.4)return
 
     const c=myChars[Math.floor(Math.random()*myChars.length)]
+    await _runAutoMessage(c.id,async(request,isCurrent)=>{
     const msgs=getMsgs(c.id)
     
     // 如果最后一条已经是角色发的且未读，不再发
-if(msgs.length&&msgs[msgs.length-1].from==='c'&&!msgs[msgs.length-1].read){_bgSending=false;return}
+if(msgs.length&&msgs[msgs.length-1].from==='c'&&!msgs[msgs.length-1].read)return
 
     // 🌟 如果跟这个角色最近30分钟内聊过，不打扰
     if(msgs.length){
       const _lastTs=_msgTimeMs(msgs[msgs.length-1])
-      if(isFinite(_lastTs) && Date.now()-_lastTs<1800000){_bgSending=false;return}
+      if(isFinite(_lastTs) && Date.now()-_lastTs<1800000)return
     }
     
     // 根据时间段生成不同类型的主动消息。
@@ -37262,13 +37352,14 @@ ${lastContent?'【最后一条消息】'+lastFrom+'说的："'+lastContent+'"（
 
 
     try{
-      const reply=await askAI(`你就是${c.name}本人，用第一人称说话。你必须先仔细阅读聊天记录再发消息，发的内容要跟上下文有关联。只输出消息内容，不要任何前缀，不要写自己的名字。`,prompt,300)
-      if(!reply||isLLMError(reply)||reply.includes('没配置')){_bgSending=false;return}
+      if(!isCurrent())return
+      const reply=await askAI(`你就是${c.name}本人，用第一人称说话。你必须先仔细阅读聊天记录再发消息，发的内容要跟上下文有关联。只输出消息内容，不要任何前缀，不要写自己的名字。`,prompt,300,undefined,undefined,undefined,request.signal)
+      if(!isCurrent()||!reply||isLLMError(reply)||reply.includes('没配置'))return
       
       // 写入消息（标记为未读，并注入主动搭话的记忆阻断）
       const arr=getMsgs(c.id)
       const _bgText=_stripSelfPrefix(reply,c)
-      if(!_bgText){_bgSending=false;return}
+      if(!_bgText||arr.filter(m=>m.from==='c').slice(-30).some(m=>m.text===_bgText))return
       arr.push({
         from:'c',
         text:_bgText,
@@ -37290,9 +37381,9 @@ ${lastContent?'【最后一条消息】'+lastFrom+'说的："'+lastContent+'"（
       showBgNotification(c,_bgText)
 
     }catch(e){}
-  _bgSending=false
+    }).catch(()=>{})
   
-},30000)// 每30秒检查一次（但内部有90秒冷却）
+},30000)// Check every 30 seconds; generation has a 25-minute scheduling cooldown.
 }
 
 function showBgNotification(c,text){
