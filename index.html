@@ -29697,6 +29697,9 @@ function reloadAllSlotData(){
   mapState=store.get('mapState',{activeCharId:activeCharId||charList[0]?.id||'',activePlace:''})
   dungeonTemplates=store.get('dungeonTemplates',[])
   activeDungeon=store.get('activeDungeon',null)
+  dungeonSessions=store.get('dungeonSessions',[])
+  if(activeDungeon&&!activeDungeon.personaId)activeDungeon.personaId=activePersonaId
+  loadDungeonSessions()
   inventory=store.get('inventory',[])
   shopItems.custom=store.get('custom_items',[])
   forumBoards=store.get('forumBoards',[
@@ -35955,17 +35958,80 @@ function initDynamicIsland(){
 // ===== 副本系统 v2 =====
 let dungeonTemplates = store.get('dungeonTemplates', [])
 let activeDungeon = store.get('activeDungeon', null)
+if(activeDungeon&&!activeDungeon.personaId)activeDungeon.personaId=activePersonaId
+let dungeonSessions = store.get('dungeonSessions', [])
 let inventory = store.get('inventory', [])
 function saveDungeonTemplates(){store.set('dungeonTemplates',dungeonTemplates)}
 function saveActiveDungeon(){
+  if(activeDungeon){
+    if(activeDungeon.personaId&&activeDungeon.personaId!==activePersonaId)return
+    activeDungeon.personaId=activePersonaId
+    const index=dungeonSessions.findIndex(d=>d.id===activeDungeon.id)
+    if(index<0)dungeonSessions.push(activeDungeon);else dungeonSessions[index]=activeDungeon
+  }
   if(activeDungeon?.npcAffection)activeDungeon.npcAffection=Object.fromEntries(Object.entries(activeDungeon.npcAffection).filter(([,value])=>Number.isFinite(value)))
   if(activeDungeon)ensureDungeonMemory(activeDungeon)
+  store.set('dungeonSessions',dungeonSessions)
   store.set('activeDungeon',activeDungeon)
 }
 const dungeonAdvances=new WeakMap(),dungeonSettlements=new WeakSet()
+function loadDungeonSessions(){
+  if(activeDungeon&&!dungeonSessions.some(d=>d.id===activeDungeon.id))dungeonSessions.push(activeDungeon)
+  if(activeDungeon?.personaId!==activePersonaId){
+    if(activeDungeon)dungeonAdvances.delete(activeDungeon)
+    const next=dungeonSessions.find(d=>d.personaId===activePersonaId)
+    activeDungeon=next?JSON.parse(JSON.stringify(next)):null
+  }
+  saveActiveDungeon()
+}
+function selectDungeonSession(id){
+  const next=dungeonSessions.find(d=>d.id===id&&d.personaId===activePersonaId)
+  if(!next)return false
+  if(activeDungeon)dungeonAdvances.delete(activeDungeon)
+  activeDungeon=JSON.parse(JSON.stringify(next));saveActiveDungeon();render('dungeonplay')
+  return true
+}
+function dungeonTemplateInUse(id){return dungeonSessions.some(d=>d.templateId===id)||activeDungeon?.templateId===id}
+function dungeonWritingSettings(value={}){
+  const length=[600,1000,2000,3000].includes(Number(value.length))?Number(value.length):1000
+  return {instructions:typeof value.instructions==='string'?value.instructions.trim().slice(0,4000):'',length,min:Math.round(length*.8),max:Math.round(length*1.2),maxTokens:Math.ceil(length*3.6+1600)}
+}
+function openDungeonWriting(dungeon){
+  const persona=P(),settings=dungeonWritingSettings(dungeon.writing)
+  showModal('副本写作预设',(mb,close)=>{
+    mb.innerHTML=`<div class="card-t">本局专属写作要求 / 风格</div><textarea class="tarea" id="_dgstyle" rows="5" maxlength="4000" placeholder="例如：细腻心理描写，慢节奏，增加对话，第三人称">${escHtml(settings.instructions)}</textarea><div class="card-t">每轮剧情目标长度</div><select class="inp" id="_dglen">${[600,1000,2000,3000].map(v=>`<option value="${v}" ${v===settings.length?'selected':''}>${v*.8}-${v*1.2}字</option>`).join('')}</select><p style="font-size:12px;color:var(--ink-l)">长文本会提高 token 上限、费用和等待时间；实际字数受模型能力与服务限制影响。设置仅用于本局后续剧情。</p><button class="btn-main" id="_dgwritesave">保存预设</button>`
+    mb.querySelector('#_dgwritesave').onclick=()=>{
+      if(activeDungeon!==dungeon||P()!==persona)return
+      if(dungeonAdvances.has(dungeon)){alert('请等待本轮生成结束再修改预设');return}
+      dungeon.writing=dungeonWritingSettings({instructions:mb.querySelector('#_dgstyle').value,length:mb.querySelector('#_dglen').value});saveActiveDungeon();close()
+    }
+  })
+}
+function rewindDungeon(dungeon,round=dungeon.currentRound){
+  if(activeDungeon!==dungeon||dungeon.personaId!==activePersonaId)return false
+  if(dungeonAdvances.has(dungeon)||dungeonSettlements.has(dungeon)||dungeon._settleData){alert('生成或结算期间，以及已发放结算奖励的副本，无法撤回');return false}
+  const history=dungeon.roundHistory||[],index=history.findIndex(h=>h.round===round)
+  if(index<0){alert('此轮为旧存档，缺少完整回滚快照，已保留全部剧情和状态。可撤回升级后新生成的轮次。');return false}
+  const undo=history.slice(index),fatigue=new Map()
+  for(const h of [...undo].reverse())for(const change of h.fatigue||[]){
+    const current=fatigue.get(change.id)||getNurtureData(change.id)
+    if(current.fatigue!==change.after.fatigue||current.lastFatigueDecay!==change.after.lastFatigueDecay){alert('队伍疲劳已被其他副本或活动改变，无法精确回滚。已保留全部数据。');return false}
+    fatigue.set(change.id,{...current,...change.before})
+  }
+  if(!confirm('撤回第'+round+'轮及之后全部剧情？攻略值、关系、记忆、回合及本轮疲劳将同步恢复。已使用道具和手动属性分配保留。'))return false
+  const snapshot=history[index]
+  dungeon.story=dungeon.story.slice(0,snapshot.storyLength)
+  for(const key of ['currentRound','status','oocCount','npcAffection','npcProfiles','dungeonMemory']){
+    if(Object.hasOwn(snapshot.state,key))dungeon[key]=JSON.parse(JSON.stringify(snapshot.state[key]));else delete dungeon[key]
+  }
+  dungeon.roundHistory=history.slice(0,index)
+  fatigue.forEach((value,id)=>saveNurtureData(id,value))
+  saveActiveDungeon();render('dungeonplay');return true
+}
 function leaveDungeon(dungeon,close){
-  if(!dungeon||activeDungeon!==dungeon)return false
+  if(!dungeon||activeDungeon!==dungeon||dungeon.personaId!==activePersonaId)return false
   dungeonAdvances.delete(dungeon)
+  dungeonSessions=dungeonSessions.filter(d=>d.id!==dungeon.id)
   activeDungeon=null;saveActiveDungeon();close?.();render('dungeons')
   return true
 }
@@ -36135,6 +36201,7 @@ if(!store.get('builtinDungeonsV3',false)){
 }
 // 副本列表页
 pages.dungeons=()=>{
+  loadDungeonSessions()
   if(dungeonTemplates.map(updateBuiltinDungeonRelations).some(Boolean))saveDungeonTemplates()
   const n=isN(),p=ce('div','page')
   p.style.background=n?'linear-gradient(180deg,#2a2035,#3a2845)':bgNow()
@@ -36161,6 +36228,10 @@ pages.dungeons=()=>{
     body.querySelector('#_continuedg')?.addEventListener('click',()=>render('dungeonplay'))
     body.querySelector('#_discarddg').onclick=()=>{if(confirm('放弃当前副本？'))leaveDungeon(dungeon)}
   }
+  const sessions=ce('div')
+  sessions.innerHTML='<div class="card-t">本马甲的副本存档</div>'+dungeonSessions.filter(d=>d.personaId===activePersonaId).map(d=>`<button class="btn-sub _dgsession" data-id="${escHtml(d.id)}" style="display:block;width:100%;margin-bottom:8px">${escHtml(dungeonTemplates.find(t=>t.id===d.templateId)?.name||'未知副本')} · ${escHtml(d.startTime||'')} · 第${d.currentRound}轮${d===activeDungeon?' · 当前':''}</button>`).join('')
+  sessions.querySelectorAll('._dgsession').forEach(el=>{el.onclick=()=>selectDungeonSession(el.dataset.id)})
+  body.appendChild(sessions)
   const library=ce('div')
   {
     let html=`<div style="font-size:11px;color:${n?'#b8a8c8':'var(--ink-l)'};font-style:italic;padding:0 4px 12px;line-height:1.8">角色穿越副本，完成深度角色扮演挑战。支持单人/多人模式，NPC关系随剧情发展。</div>`
@@ -36180,7 +36251,7 @@ pages.dungeons=()=>{
   p.appendChild(body);app.appendChild(p)
   body.querySelectorAll('._dgstart').forEach(el=>{el.onclick=()=>openDungeonStart(el.dataset.id)})
   body.querySelectorAll('._dgedit').forEach(el=>{el.onclick=()=>openDungeonEditor(el.dataset.id)})
-  body.querySelectorAll('._dgdel').forEach(el=>{el.onclick=()=>{if(activeDungeon?.templateId===el.dataset.id){alert('当前副本正在引用此模板，请先完成或放弃副本');return}if(!confirm('删除？'))return;dungeonTemplates=dungeonTemplates.filter(t=>t.id!==el.dataset.id);saveDungeonTemplates();render('dungeons')}})
+  body.querySelectorAll('._dgdel').forEach(el=>{el.onclick=()=>{if(dungeonTemplateInUse(el.dataset.id)){alert('副本存档正在引用此模板，请先完成或放弃相关副本');return}if(!confirm('删除？'))return;dungeonTemplates=dungeonTemplates.filter(t=>t.id!==el.dataset.id);saveDungeonTemplates();render('dungeons')}})
   if($('#_adddg'))$('#_adddg').onclick=()=>openDungeonEditor()
   if($('#_importdg'))$('#_importdg').onclick=()=>openDungeonImport()
   if($('#_aidg'))$('#_aidg').onclick=()=>openAIDungeonGen()
@@ -36234,7 +36305,7 @@ function openDungeonImport(){
 
 // 副本编辑器
 function openDungeonEditor(editId,imported){
-  if(editId&&activeDungeon?.templateId===editId){alert('当前副本正在引用此模板，请先完成或放弃副本');return}
+  if(editId&&dungeonTemplateInUse(editId)){alert('副本存档正在引用此模板，请先完成或放弃相关副本');return}
   const isEdit=!!editId
   const cur=dungeonTemplates.find(t=>t.id===editId)||{name:'',description:'',scenario:'',targetRole:'',worldBookIds:[],styleBookIds:[],rounds:12,difficulty:'normal',rules:'',...imported,id:uid()}
   showModal(isEdit?'编辑副本':'创建副本',(mb,close)=>{
@@ -36250,7 +36321,7 @@ function openDungeonEditor(editId,imported){
     let selDiff=cur.difficulty||'normal'
     mb.querySelectorAll('._ddf').forEach(el=>{el.onclick=()=>{mb.querySelectorAll('._ddf').forEach(e=>{e.style.background='rgba(255,255,255,.5)';e.style.border='1px solid transparent'});el.style.background='rgba(232,160,180,.3)';el.style.border='2px solid var(--rose)';selDiff=el.dataset.v}})
     mb.querySelector('#_dgsv').onclick=()=>{
-      if(isEdit&&activeDungeon?.templateId===editId){alert('当前副本正在引用此模板，请先完成或放弃副本');return}
+      if(isEdit&&dungeonTemplateInUse(editId)){alert('副本存档正在引用此模板，请先完成或放弃相关副本');return}
       const t={id:cur.id,name:mb.querySelector('#_dgn').value.trim()||'未命名',description:mb.querySelector('#_dgd').value.trim(),scenario:mb.querySelector('#_dgs').value.trim(),targetRole:mb.querySelector('#_dgr').value.trim(),rules:mb.querySelector('#_dgru').value.trim(),difficulty:selDiff,rounds:parseInt(mb.querySelector('#_dgro').value)||12,worldBookIds:cur.worldBookIds||[],styleBookIds:cur.styleBookIds||[]}
       if(isEdit){const idx=dungeonTemplates.findIndex(x=>x.id===t.id);if(idx>=0)dungeonTemplates[idx]=t}else dungeonTemplates.push(t)
       saveDungeonTemplates();close();render('dungeons')
@@ -36260,19 +36331,25 @@ function openDungeonEditor(editId,imported){
 
 // AI生成副本
 function openAIDungeonGen(){
+  const persona=P(),slot=store._realKey('dungeonTemplates')
   showModal('AI生成副本',(mb,close)=>{
+    let generating=false,added=false
     mb.innerHTML=`<div class="card"><div class="card-t">描述你想要的副本</div><textarea class="tarea" id="_aidgh" rows="3" placeholder="中世纪宫廷/末日废土/校园灵异..."></textarea></div><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">${['宫廷权谋','末日废土','校园灵异','仙侠门派','赛博朋克','完全随机'].map(t=>`<div class="_aidgt" data-t="${t}" style="padding:6px 10px;border-radius:12px;background:rgba(245,213,222,.35);font-size:11px;cursor:pointer">${t}</div>`).join('')}</div><div class="btn-main" id="_aidgg">生成</div><div id="_aidgo" style="display:none;margin-top:12px"></div>`
     mb.querySelectorAll('._aidgt').forEach(el=>{el.onclick=()=>{mb.querySelector('#_aidgh').value=el.dataset.t}})
     mb.querySelector('#_aidgg').onclick=async()=>{
+      if(generating||P()!==persona||store._realKey('dungeonTemplates')!==slot)return
       const api=getApi();if(!api||!api.key){alert('请先配置API');return}
       const hint=mb.querySelector('#_aidgh').value.trim()||'随机'
       const btn=mb.querySelector('#_aidgg'),out=mb.querySelector('#_aidgo')
+      generating=true
       btn.textContent='生成中...';btn.style.opacity='.5';out.style.display='block';out.innerHTML='<div style="color:var(--ink-l)">思考中...</div>'
-      const res=await askAIJson('只返回JSON。保持虚构叙事，涉及危险行为时聚焦人物和后果，省略现实可操作的细节。',`设计副本，主题「${hint}」。按用户描述设计剧情。保留NPC文字关系；需要副本局部攻略值时，在剧本中用独立行“1.名字(好感60)：关系说明”明确初始值，在规则中明确增减及剧情阈值。未知初始值写问号。返回JSON：{"name":"","description":"50字","scenario":"详细设定含NPC资料和叙事关系","targetRole":"","difficulty":"easy/normal/hard/nightmare","rounds":12,"rules":""}`,1500)
+      let res
+      try{res=await askAIJson('只返回JSON。保持虚构叙事，涉及危险行为时聚焦人物和后果，省略现实可操作的细节。',`设计副本，主题「${hint}」。按用户描述设计剧情。保留NPC文字关系；需要副本局部攻略值时，在剧本中用独立行“1.名字(好感60)：关系说明”明确初始值，在规则中明确增减及剧情阈值。未知初始值写问号。返回JSON：{"name":"","description":"50字","scenario":"详细设定含NPC资料和叙事关系","targetRole":"","difficulty":"easy/normal/hard/nightmare","rounds":12,"rules":""}`,1500)}catch(e){}finally{generating=false}
+      if(!mb.isConnected||P()!==persona||store._realKey('dungeonTemplates')!==slot)return
       btn.textContent='生成';btn.style.opacity='1'
       if(!res){out.innerHTML='<div style="color:#c47a7a">失败，重试</div>';return}
       out.innerHTML=`<div class="card"><div style="font-size:15px;font-weight:500;color:var(--ink)">${escHtml(res.name||'')}</div><div style="font-size:11px;color:var(--ink-l);margin-top:6px;line-height:1.8">${escHtml(res.description||'')}</div></div><div style="display:flex;gap:8px;margin-top:10px"><div class="btn-main" id="_aidga" style="flex:1;margin:0">添加</div><div class="btn-sub" id="_aidgr" style="flex:1;margin:0">重新生成</div></div>`
-      out.querySelector('#_aidga').onclick=()=>{dungeonTemplates.push({id:uid(),name:res.name||'未命名',description:res.description||'',scenario:res.scenario||'',targetRole:res.targetRole||'',difficulty:res.difficulty||'normal',rounds:res.rounds||12,rules:res.rules||'',worldBookIds:[],styleBookIds:[]});saveDungeonTemplates();close();render('dungeons')}
+      out.querySelector('#_aidga').onclick=()=>{if(added||generating||P()!==persona||store._realKey('dungeonTemplates')!==slot)return;added=true;dungeonTemplates.push({id:uid(),name:res.name||'未命名',description:res.description||'',scenario:res.scenario||'',targetRole:res.targetRole||'',difficulty:res.difficulty||'normal',rounds:res.rounds||12,rules:res.rules||'',worldBookIds:[],styleBookIds:[]});saveDungeonTemplates();close();render('dungeons')}
       out.querySelector('#_aidgr').onclick=()=>{out.style.display='none';mb.querySelector('#_aidgg').click()}
     }
   })
@@ -36280,7 +36357,7 @@ function openAIDungeonGen(){
 
 // 开始副本（单人/多人选择）
 function openDungeonStart(tid){
-  if(activeDungeon){alert('仅支持一个活动副本。请先继续并完成，或放弃当前副本，再开始新局。');return}
+  loadDungeonSessions()
   const template=dungeonTemplates.find(t=>t.id===tid);if(!template)return
   let myChars=typeof getMyChars==='function'?getMyChars():charList;if(!myChars.length)myChars=charList
   const pe=P()
@@ -36306,9 +36383,11 @@ function openDungeonStart(tid){
       }).join('')}</div>
       <div style="margin-top:12px;padding:10px 14px;border-radius:12px;background:rgba(196,184,212,.08);border:1px solid rgba(196,184,212,.15)"><div style="font-size:10px;color:var(--lav);line-height:1.8">· 选"我自己"→你亲自扮演${escHtml(template.targetRole)}，输入你的行动推进剧情<br>· 选角色→他替你穿越，你以旁白身份干预</div></div>
     `
-    let dgMode='solo'
+    let dgMode='solo',started=false,confirmed=false
     mb.querySelectorAll('._dgm').forEach(el=>{el.onclick=()=>{dgMode=el.dataset.v;mb.querySelectorAll('._dgm').forEach(e=>{e.style.background='rgba(255,255,255,.5)';e.style.border='2px solid transparent'});el.style.background='rgba(232,160,180,.2)';el.style.border='2px solid var(--rose)'}})
     mb.querySelectorAll('._dgc').forEach(el=>{el.onclick=()=>{
+      if(started||P()!==pe)return
+      started=true
       const cid=el.dataset.id
       const isPlayerSelf=(cid==='__PLAYER__')
       if(!isPlayerSelf){const ch=charList.find(x=>x.id===cid);if(!ch)return;initCharStats(ch);saveCharList()}
@@ -36361,16 +36440,18 @@ if(dgMode==='multi'){
     mb2.querySelector('#_dgpconfirm').onclick=()=>{
       const selected=[...mb2.querySelectorAll('._dgpck:checked')].map(x=>x.value)
       if(!selected.length){alert('至少选1个伙伴，或者用单人模式');return}
-      if(activeDungeon)return
+      if(confirmed||P()!==pe)return
+      confirmed=true
       dungeon.partnerIds=selected;activeDungeon=dungeon;saveActiveDungeon();close2();render('dungeonplay')
     }
   })
-}else if(!activeDungeon){activeDungeon=dungeon;saveActiveDungeon();close();render('dungeonplay')}
+}else {activeDungeon=dungeon;saveActiveDungeon();close();render('dungeonplay')}
     }})
   })
 }
 // 副本游玩页
 pages.dungeonplay=()=>{
+  loadDungeonSessions()
   if(!activeDungeon||!['ongoing','finished'].includes(activeDungeon.status)){render('dungeons');return}
   const dungeon=activeDungeon
   const n=isN(),template=dungeonTemplates.find(t=>t.id===activeDungeon.templateId)
@@ -36409,6 +36490,7 @@ top.innerHTML=`<div id="_dgbk" style="padding:6px;cursor:pointer">${I.back(n?'#c
 
   const bt=ce('div');Object.assign(bt.style,{padding:'12px 16px',paddingBottom:'max(12px,env(safe-area-inset-bottom))',background:n?'var(--bar-bg-n)':'var(--bar-bg)',backdropFilter:'blur(12px)',borderTop:`1px solid ${n?'var(--bar-border-n)':'var(--bar-border)'}`,flexShrink:'0'})
   bt.innerHTML=`
+    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"><button class="btn-sub" id="_dgwrite">写作预设 / 长度</button><button class="btn-sub" id="_dgundo">撤回上一轮</button><button class="btn-sub" id="_dgtrim">删除指定轮及之后</button></div>
     <div style="display:flex;gap:8px;margin-bottom:8px">
       <div id="_dgstat" style="flex:1;padding:8px;border-radius:12px;background:${n?'rgba(255,255,255,.06)':'rgba(255,255,255,.5)'};text-align:center;cursor:pointer;font-size:10px;color:${n?'rgba(255,255,255,.5)':'var(--ink-l)'};display:flex;align-items:center;justify-content:center;gap:4px">${itemIcons.star(n?'rgba(255,255,255,.5)':'var(--ink-l)',14)} 属性</div>
 <div id="_dgbag" style="flex:1;padding:8px;border-radius:12px;background:${n?'rgba(255,255,255,.06)':'rgba(255,255,255,.5)'};text-align:center;cursor:pointer;font-size:10px;color:${n?'rgba(255,255,255,.5)':'var(--ink-l)'};display:flex;align-items:center;justify-content:center;gap:4px">${itemIcons.book(n?'rgba(255,255,255,.5)':'var(--ink-l)',14)} 背包</div>
@@ -36427,6 +36509,9 @@ top.innerHTML=`<div id="_dgbk" style="padding:6px;cursor:pointer">${I.back(n?'#c
   sa.querySelectorAll('img[data-dgimg]').forEach(async img=>{const url=await loadImage(img.dataset.dgimg);if(url)img.src=url})
 
   $('#_dgbk').onclick=()=>goBack('dungeons')
+  $('#_dgwrite').onclick=()=>openDungeonWriting(dungeon)
+  $('#_dgundo').onclick=()=>rewindDungeon(dungeon)
+  $('#_dgtrim').onclick=()=>{const value=prompt('输入要撤回的起始轮次（该轮及之后的剧情与状态将一起回滚）：',String(dungeon.currentRound));if(value===null)return;const round=Number(value);if(!Number.isInteger(round)||round<1||round>dungeon.currentRound){alert('请输入有效轮次');return}rewindDungeon(dungeon,round)}
   if($('#_dgbegin'))$('#_dgbegin').onclick=()=>doDungeonAdvance(template,c,partner,'')
   // 【修复】已结束的副本重新进入时，主按钮只负责打开结算界面，禁止再次推进
   if(activeDungeon.status==='finished'){
@@ -36636,7 +36721,7 @@ function mkStoryCard(s,n){
 async function doDungeonAdvance(template,c,partner,intervention){
   const btn=$('#_dgnx'),sa=$('#_dgsa');if(!btn||!sa)return
   const dungeon=activeDungeon
-  if(dungeon?.status!=='ongoing'||dungeonAdvances.has(dungeon))return
+  if(dungeon?.status!=='ongoing'||dungeon.personaId!==activePersonaId||dungeonAdvances.has(dungeon))return
   const attempt={}
   const persona=P()
   dungeonAdvances.set(dungeon,attempt)
@@ -36653,6 +36738,7 @@ async function doDungeonAdvance(template,c,partner,intervention){
   const phase=progress<0.3?'故事开端，铺垫世界观':progress<0.6?'发展阶段，加入冲突转折':progress<0.85?'高潮阶段，矛盾激化':'收尾阶段，收束剧情'
   const npcSummary=summarizeDungeonNpcProfiles(dungeon)
   const memorySummary=summarizeDungeonMemory(dungeon)
+  const writing=dungeonWritingSettings(dungeon.writing)
 
   const partnersForPrompt=(activeDungeon.partnerIds||[]).map(id=>charList.find(x=>x.id===id)).filter(Boolean)
   if(!partnersForPrompt.length&&activeDungeon.partnerId){const op2=charList.find(x=>x.id===activeDungeon.partnerId);if(op2)partnersForPrompt.push(op2)}
@@ -36699,7 +36785,8 @@ ${recentStory?'【之前剧情】\n'+recentStory:'这是第一轮，开启故事
 ${diceInfoTeam}
 
 要求：
-1. 输出400-800字剧情正文，小说体。涉及危险行为时，用虚构情节概述其结果，不描写可在现实中复现的步骤。
+1. 输出${writing.min}-${writing.max}字剧情正文，小说体。涉及危险行为时，用虚构情节概述其结果，不描写可在现实中复现的步骤。
+【本局写作预设】${writing.instructions||'细致描写场景、人物心理与对话，保持剧情连贯。'}
 2. 【骰子判定】本轮如果有关键行动挑战（说服/战斗/破解/发现/逃脱/隐蔽等），必须触发骰子判定：
    - 从4颗骰子选一个最匹配当前行动的属性
    - 设定难度：10=轻松/15=中等/20=困难/25=极难/30=神话
@@ -36717,7 +36804,7 @@ ${diceInfoTeam}
 {"story":"剧情正文","ooc":false,"oocReason":"","diceCheck":{"stat":"charm/strength/intelligence/luck","difficulty":15,"description":"简述这次判定的具体内容","outcome":"crit_success/success/fail/crit_fail"},${autoImgEnabled ? '"imagePrompt":"英文生图tag一句话",' : ''}"npcChanges":[{"name":"NPC名","delta":5,"currentAffection":65,"reason":"本轮依据"}],"stateUpdates":{"outfit":"当前服装或空字符串","location":"当前地点或空字符串","time":"当前时间或空字符串","facts":["本轮确认的事实"],"clues":["本轮发现的线索"],"goals":["当前目标"]},"npcProfiles":[{"name":"NPC名","role":"身份","personality":"简述性格","relation":"与主角的叙事关系"}]}`
 
   let res
-  try{res=await askAIJson(sysP,'生成第'+round+'轮',2000)}catch(e){}
+  try{res=await askAIJson(sysP,'生成第'+round+'轮',writing.maxTokens)}catch(e){}
   if(activeDungeon!==dungeon||P()!==persona||dungeon.status!=='ongoing'||dungeonAdvances.get(dungeon)!==attempt){release();return}
   release()
   if(!res||!res.story){
@@ -36725,6 +36812,8 @@ ${diceInfoTeam}
     _aiShowErr(window._lastAIErr||'剧情生成失败','副本推进失败')
     return
   }
+  const snapshot={round,storyLength:dungeon.story.length,state:{},fatigue:[]}
+  for(const key of ['currentRound','status','oocCount','npcAffection','npcProfiles','dungeonMemory'])if(dungeon[key]!==undefined)snapshot.state[key]=JSON.parse(JSON.stringify(dungeon[key]))
   mergeDungeonNpcProfiles(dungeon,res.npcProfiles,undefined,dungeon.currentRound===0)
   dungeon.currentRound=round
   if(interventionEntry){dungeon.story.push(interventionEntry);sa.appendChild(mkStoryCard(interventionEntry,n))}
@@ -36760,9 +36849,16 @@ ${diceInfoTeam}
 
   // 生图功能已移除
 
-  activeDungeon.story.push(entry);saveActiveDungeon()
+  activeDungeon.story.push(entry)
   // 副本推进消耗队伍精力
-  team.forEach(m=>{if(m.id!=='__PLAYER__'&&m.id!=='__NONE__')addDungeonFatigue(m.id,2)})
+  team.forEach(m=>{if(m.id!=='__PLAYER__'&&m.id!=='__NONE__'){
+    const data=getNurtureData(m.id),before={fatigue:data.fatigue,lastFatigueDecay:data.lastFatigueDecay}
+    addDungeonFatigue(m.id,2)
+    const after=getNurtureData(m.id)
+    snapshot.fatigue.push({id:m.id,before,after:{fatigue:after.fatigue,lastFatigueDecay:after.lastFatigueDecay}})
+  }})
+  ;(dungeon.roundHistory??=[]).push(snapshot)
+  saveActiveDungeon()
   const nc=mkStoryCard(entry,n);sa.appendChild(nc);sa.scrollTop=sa.scrollHeight
 
   btn.textContent='推进剧情';btn.style.opacity='1';btn.style.pointerEvents='auto'
@@ -36884,7 +36980,7 @@ function summarizeDungeonNpcProfiles(dungeon){
 // 副本结算（奖励只发放一次；弹窗被背景点击关闭后重进只重放结算界面，不重复发放）
 async function doDungeonComplete(template,c){
   const dungeon=activeDungeon,btn=$('#_dgnx'),persona=P()
-  if(dungeon?.status!=='finished')return
+  if(dungeon?.status!=='finished'||dungeon.personaId!==activePersonaId)return
   if(dungeonSettlements.has(dungeon)){showToast('正在生成结算，请稍后查看');return}
   if(!dungeon._settleData){
   dungeonSettlements.add(dungeon)
@@ -37720,6 +37816,9 @@ globalMemory=store.get('globalMemory',{})
   mapState=store.get('mapState',mapState)
   dungeonTemplates=store.get('dungeonTemplates',[])
   activeDungeon=store.get('activeDungeon',null)
+  dungeonSessions=store.get('dungeonSessions',[])
+  if(activeDungeon&&!activeDungeon.personaId)activeDungeon.personaId=activePersonaId
+  loadDungeonSessions()
   inventory=store.get('inventory',[])
   shopItems.custom=store.get('custom_items',[])
   

@@ -622,7 +622,7 @@ test('rules viewer escapes full script and opens independently of AI', () => {
   assert.equal(template.scenario, scenario);
 });
 
-test('active dungeon stays alongside library and protects its template and new-game slot', () => {
+test('active dungeon stays alongside library and protects its template while allowing new games', () => {
   const alerts = [];
   const { context, run, start, node, template } = dungeonEnv();
   context.alert = message => alerts.push(message);
@@ -632,6 +632,8 @@ test('active dungeon stays alongside library and protects its template and new-g
   context.bgNow = () => '';
   context.topBar = node;
   context.I = new Proxy({}, { get: () => () => '' });
+  context.initCharStats = () => {};
+  context.avatarEl = () => '';
   run(section('pages.dungeons=()=>{', '\n// AI生成副本'));
   run(section('function openDungeonStart(', '\n// 副本游玩页'));
   const dungeon = start('active');
@@ -640,11 +642,11 @@ test('active dungeon stays alongside library and protects its template and new-g
   context.pages.dungeons();
   const body = context.app.children.at(-1).children[1];
   assert.match(body.innerHTML, /进行中/);
-  assert.match(body.children[0].innerHTML, /_dgstart/);
-  assert.match(body.children[0].innerHTML, /_adddg/);
+  assert.match(body.children[1].innerHTML, /_dgstart/);
+  assert.match(body.children[1].innerHTML, /_adddg/);
   context.openDungeonStart(template.id);
   context.openDungeonEditor(template.id);
-  assert.equal(alerts.length, 2);
+  assert.equal(alerts.length, 1);
   assert.equal(dungeon.id, 'active');
 });
 
