@@ -78,6 +78,7 @@ test('manual long dialogue uses original chunking, prevents repeated clicks and 
 test('automatic synthesis filters offline prose and preserves already extracted voice', async () => {
   const h = harness();
   h.ctx.shouldTts = true; h.ctx.targetCharId = 'mock-char';
+  h.ctx.chatAutoVoiceEnabled = () => true;
   h.ctx.uid = () => 'mock-id'; h.ctx.document = { getElementById: () => null };
   h.ctx.getMsgs = () => [h.ctx._msgObj]; h.ctx.saveMsgs = () => {};
   const start = html.indexOf('      const ttsText=shouldTts?');

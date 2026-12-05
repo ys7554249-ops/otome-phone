@@ -920,7 +920,12 @@ function playNextAudio() {
     return;
   }
   window.isAudioPlaying = true;
-  const {url,owner}=window.audioQueue.shift()
+  const {url,owner,canPlay}=window.audioQueue.shift()
+  if(canPlay&&!canPlay()){
+    URL.revokeObjectURL(url)
+    playNextAudio()
+    return
+  }
   const a = new Audio(url);
   const entry={owner,a,finish:()=>{
     if(currentTts!==entry)return
@@ -933,8 +938,8 @@ function playNextAudio() {
   a.play().catch(entry.finish)
 }
 
-function playTtsUrl(url,owner) {
-  window.audioQueue.push({url,owner});
+function playTtsUrl(url,owner,canPlay) {
+  window.audioQueue.push({url,owner,canPlay});
   if (!window.isAudioPlaying) {
     playNextAudio();
   }
@@ -1263,6 +1268,10 @@ function saveImgApiList(){
 
 let ttsApi=store.get('ttsApi',{provider:'openai',key:'',baseUrl:'https://api.openai.com/v1',model:'tts-1',voice:'nova',speed:1.0,temperature:1.0,groupId:'',voiceId:''})
 function saveTtsApi(){store.set('ttsApi',ttsApi)}
+function chatAutoVoiceEnabled(){
+  // Legacy opt-in remains valid; an explicit global opt-out always wins.
+  return ttsApi.autoVoice===true && store.get('autoVoiceEnabled',true)===true
+}
 let embApi=store.get('embApi',{key:'',baseUrl:'https://api.openai.com/v1',model:'text-embedding-3-small'})
 function saveEmbApi(){store.set('embApi',embApi)}
 // 记忆总结专用 API：留空则回退到聊天 API
@@ -16007,7 +16016,7 @@ if(typing.parentElement) typing.remove()
       let shouldTts=item.doTts||false
 
       // 只有在线上聊天模式，并且开启了全局语音开关时，才有概率转语音
-if(!c.offlineMode && ttsApi.key && ttsApi.autoVoice && store.get('autoVoiceEnabled',true) && !item.doTts && !finalText.startsWith('[') && Math.random()<0.2){
+if(!c.offlineMode && ttsApi.key && chatAutoVoiceEnabled() && !item.doTts && !finalText.startsWith('[') && Math.random()<0.2){
   // 20%概率变成语音消息；这里只做标记，等合成成功再改写文字，
   // 否则语音接口失败时这条消息就变成一条读不出内容的语音气泡
   shouldTts=true
@@ -16043,14 +16052,15 @@ if(!c.offlineMode && ttsApi.key && ttsApi.autoVoice && store.get('autoVoiceEnabl
 
 
       const ttsText=shouldTts?chatTtsText(_msgObj,c,_msgObj.mode==='offline'):''
-      if(shouldTts&&ttsApi.key&&ttsText){
+      if(shouldTts&&chatAutoVoiceEnabled()&&!c.isBlocked&&ttsApi.key&&ttsText){
          _msgObj._memoryId ||= uid()
          genTTS(ttsText,c.voiceId?{voice:c.voiceId,voiceId:c.voiceId}:null).then(url=>{
-           if(!url||!_msgObj._memoryId) return
+           if(!url) return
+           if(!chatAutoVoiceEnabled()||c.isBlocked||!_msgObj._memoryId){URL.revokeObjectURL(url);return}
            const current=getMsgs(targetCharId)
            const saved=current.find(m=>m._memoryId===_msgObj._memoryId)
-           if(!saved) return
-           playTtsUrl(url)
+           if(!saved){URL.revokeObjectURL(url);return}
+           playTtsUrl(url,undefined,()=>chatAutoVoiceEnabled()&&!c.isBlocked)
            saved.text='[语音] '+ttsText
            saveMsgs(targetCharId,current)
           if(document.getElementById('_msglist')&&activeCharId===targetCharId) render('chat')
@@ -22954,10 +22964,10 @@ pages.settings=()=>{
     </div>
   </label>
   <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px 0">
-    <input type="checkbox" id="_sw_autovoice" ${store.get('autoVoiceEnabled',true)?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
+    <input type="checkbox" id="_sw_autovoice" ${store.get('autoVoiceEnabled',ttsApi.autoVoice===true)===true?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
     <div style="flex:1">
       <div style="font-size:13px;color:var(--ink)">自动语音</div>
-      <div style="font-size:10px;color:var(--ink-l);margin-top:2px">开启后角色有概率自动发语音消息</div>
+      <div style="font-size:10px;color:var(--ink-l);margin-top:2px">需同时在语音设置开启私聊自动朗读；关闭后只展示播放入口，点击才合成播放</div>
     </div>
   </label>
   <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px 0;border-top:1px solid rgba(232,160,180,.08)">
@@ -29475,8 +29485,8 @@ function openTtsApiEditor(){
            <div class="card">
         <div class="card-t">自动语音朗读</div>
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0;border-bottom:1px solid rgba(0,0,0,0.05)">
-          <input type="checkbox" id="_taauto" ${(ttsApi.autoVoice||false)?'checked':''} style="accent-color:var(--rose)">
-          <span style="font-size:12px;color:var(--ink)">私聊：角色有概率主动发语音消息</span>
+          <input type="checkbox" id="_taauto" ${ttsApi.autoVoice===true?'checked':''} style="accent-color:var(--rose)">
+          <span style="font-size:12px;color:var(--ink)">私聊：自动合成并播放语音消息（消耗额度，受全局自动语音开关控制）；默认点击播放</span>
         </label>
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0">
           <input type="checkbox" id="_talive" ${(ttsApi.liveAutoVoice||false)?'checked':''} style="accent-color:var(--rose)">
