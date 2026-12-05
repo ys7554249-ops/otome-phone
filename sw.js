@@ -25,7 +25,8 @@ self.addEventListener('fetch', e => {
   // 而不是一个"成功但空内容"的假响应。
   if (e.request.method !== 'GET') return;
   e.respondWith(
-    fetch(e.request).catch(() => new Response('Offline', {
+    // Revalidate the application document even when the HTTP cache has a fresh old copy.
+    fetch(e.request, e.request.mode === 'navigate' ? { cache: 'no-cache' } : {}).catch(() => new Response('Offline', {
       status: 503,
       statusText: 'Offline',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }

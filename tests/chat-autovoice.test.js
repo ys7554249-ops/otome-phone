@@ -6,11 +6,12 @@ const html = fs.readFileSync(require('node:path').join(__dirname, '../index.html
 const policy = html.slice(html.indexOf('function chatAutoVoiceEnabled(){'), html.indexOf('\n}', html.indexOf('function chatAutoVoiceEnabled(){')) + 2);
 const start = html.indexOf('      const ttsText=shouldTts?');
 const automatic = html.slice(start, html.indexOf('      // 【核心修复2】', start));
-function harness(autoVoice, globalValue) {
+function harness(autoPlay, globalValue) {
   const calls = [], played = [], revoked = [];
   let resolve;
   const ctx = {
-    ttsApi: { key: 'mock-only', autoVoice },
+    ttsApi: { key: 'mock-only', autoVoice: true, autoPlay },
+    chatAutoAudioEpoch: 0, CHAT_AUTO_AUDIO_OWNER: 'chat-auto-audio',
     store: { get: (key, fallback) => globalValue === undefined ? fallback : globalValue },
     c: { voiceId: 'character-voice' }, shouldTts: true, targetCharId: 'a',
     _msgObj: { text: '[语音] 你好', mode: 'online' }, uid: () => 'id',
@@ -37,7 +38,7 @@ test('voice markers require explicit private-chat opt-in in online and offline r
     }
   }
 });
-test('legacy explicit opt-in survives missing global setting; global opt-out wins', async () => {
+test('only new explicit playback opt-in permits synthesis; global opt-out wins', async () => {
   for (const global of [undefined, true, false, 'true', 1]) {
     const h = harness(true, global); h.run();
     const enabled = global === undefined || global === true;
@@ -46,7 +47,7 @@ test('legacy explicit opt-in survives missing global setting; global opt-out win
       assert.equal(h.calls[0][1].voiceId, 'character-voice');
       await h.finish(); assert.equal(h.played.length, 1);
       assert.equal(h.played[0][2](), true);
-      h.ctx.ttsApi.autoVoice = false;
+       h.ctx.ttsApi.autoPlay = false;
       assert.equal(h.played[0][2](), false);
     }
   }
@@ -54,7 +55,7 @@ test('legacy explicit opt-in survives missing global setting; global opt-out win
 test('late synthesis drops audio after either opt-out, block or message removal', async () => {
   for (const change of ['private', 'global', 'blocked', 'removed']) {
     const h = harness(true); h.run();
-    if (change === 'private') h.ctx.ttsApi.autoVoice = false;
+    if (change === 'private') h.ctx.ttsApi.autoPlay = false;
     if (change === 'global') h.ctx.store.get = () => false;
     if (change === 'blocked') h.ctx.c.isBlocked = true;
     if (change === 'removed') h.ctx.getMsgs = () => [];
@@ -65,8 +66,8 @@ test('late synthesis drops audio after either opt-out, block or message removal'
 test('blocked replies never synthesize; saved configuration restores opt-in only', () => {
   const h = harness(true); h.ctx.c.isBlocked = true; h.run(); assert.equal(h.calls.length, 0);
   for (const setting of [undefined, false, true]) {
-    const restored = JSON.parse(JSON.stringify({ autoVoice: setting }));
-    const page = harness(restored.autoVoice);
+    const restored = JSON.parse(JSON.stringify({ autoPlay: setting }));
+    const page = harness(restored.autoPlay);
     assert.equal(page.ctx.chatAutoVoiceEnabled(), setting === true);
     assert.equal(page.calls.length, 0);
   }

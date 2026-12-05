@@ -16,7 +16,7 @@
 if('serviceWorker' in navigator){
   // 先试探 sw.js 是否存在，存在才注册（兼容不支持PWA的平台）
   fetch('./sw.js', {method:'HEAD'}).then(r=>{
-    if(r.ok) navigator.serviceWorker.register('./sw.js').then(reg=>reg.update());
+    if(r.ok) navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>reg.update());
     else navigator.serviceWorker.getRegistrations().then(rs=>{for(const r of rs)r.unregister()});
   }).catch(()=>{});
 }
@@ -1267,10 +1267,19 @@ function saveImgApiList(){
 }
 
 let ttsApi=store.get('ttsApi',{provider:'openai',key:'',baseUrl:'https://api.openai.com/v1',model:'tts-1',voice:'nova',speed:1.0,temperature:1.0,groupId:'',voiceId:''})
-function saveTtsApi(){store.set('ttsApi',ttsApi)}
+const CHAT_AUTO_AUDIO_OWNER='chat-auto-audio'
+let chatAutoAudioEpoch=0
+function stopChatAutoAudio(){
+  chatAutoAudioEpoch++
+  stopOwnedTts(CHAT_AUTO_AUDIO_OWNER)
+}
+function saveTtsApi(){
+  store.set('ttsApi',ttsApi)
+  if(!chatAutoVoiceEnabled())stopChatAutoAudio()
+}
 function chatAutoVoiceEnabled(){
-  // Legacy opt-in remains valid; an explicit global opt-out always wins.
-  return ttsApi.autoVoice===true && store.get('autoVoiceEnabled',true)===true
+  // Old voice-message preferences never grant permission to synthesize or play.
+  return ttsApi.autoPlay===true && store.get('autoVoiceEnabled',true)===true
 }
 let embApi=store.get('embApi',{key:'',baseUrl:'https://api.openai.com/v1',model:'text-embedding-3-small'})
 function saveEmbApi(){store.set('embApi',embApi)}
@@ -16016,9 +16025,9 @@ if(typing.parentElement) typing.remove()
       let shouldTts=item.doTts||false
 
       // 只有在线上聊天模式，并且开启了全局语音开关时，才有概率转语音
-if(!c.offlineMode && ttsApi.key && chatAutoVoiceEnabled() && !item.doTts && !finalText.startsWith('[') && Math.random()<0.2){
-  // 20%概率变成语音消息；这里只做标记，等合成成功再改写文字，
-  // 否则语音接口失败时这条消息就变成一条读不出内容的语音气泡
+if(!c.offlineMode && ttsApi.autoVoice===true && store.get('autoVoiceEnabled',true)===true && !item.doTts && !finalText.startsWith('[') && Math.random()<0.2){
+  // Voice bubbles retain their text and can be synthesized on click without an API key here.
+  finalText='[语音] '+finalText
   shouldTts=true
 }
 
@@ -16053,14 +16062,16 @@ if(!c.offlineMode && ttsApi.key && chatAutoVoiceEnabled() && !item.doTts && !fin
 
       const ttsText=shouldTts?chatTtsText(_msgObj,c,_msgObj.mode==='offline'):''
       if(shouldTts&&chatAutoVoiceEnabled()&&!c.isBlocked&&ttsApi.key&&ttsText){
+         const epoch=chatAutoAudioEpoch
+         const canPlay=()=>epoch===chatAutoAudioEpoch&&chatAutoVoiceEnabled()&&!c.isBlocked
          _msgObj._memoryId ||= uid()
          genTTS(ttsText,c.voiceId?{voice:c.voiceId,voiceId:c.voiceId}:null).then(url=>{
            if(!url) return
-           if(!chatAutoVoiceEnabled()||c.isBlocked||!_msgObj._memoryId){URL.revokeObjectURL(url);return}
+            if(!canPlay()||!_msgObj._memoryId){URL.revokeObjectURL(url);return}
            const current=getMsgs(targetCharId)
            const saved=current.find(m=>m._memoryId===_msgObj._memoryId)
            if(!saved){URL.revokeObjectURL(url);return}
-           playTtsUrl(url,undefined,()=>chatAutoVoiceEnabled()&&!c.isBlocked)
+            playTtsUrl(url,CHAT_AUTO_AUDIO_OWNER,canPlay)
            saved.text='[语音] '+ttsText
            saveMsgs(targetCharId,current)
           if(document.getElementById('_msglist')&&activeCharId===targetCharId) render('chat')
@@ -16116,7 +16127,7 @@ if(!c.offlineMode && ttsApi.key && chatAutoVoiceEnabled() && !item.doTts && !fin
                   saveMusicList()
                   idx=musicList.length-1
                 }
-                playMusicAt(idx)
+                if(chatAutoVoiceEnabled())playMusicAt(idx)
                 // 回写musicCard数据到消息
                 const _dArr=getMsgs(targetCharId)
                 const _di=_dArr.findIndex(m=>m._needMusicSearch===kw)
@@ -22954,7 +22965,7 @@ pages.settings=()=>{
 
   <div class="card">
 <div class="card-t">自动功能开关</div>
-<div style="font-size:11px;color:var(--ink-l);line-height:1.8;margin-bottom:10px">控制聊天时是否自动调用生图和语音API（手动点击按钮触发的不受影响）</div>
+<div style="font-size:11px;color:var(--ink-l);line-height:1.8;margin-bottom:10px">分别控制自动生图、语音消息形式和播放授权。手动点击播放不受自动开关影响。</div>
 <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px 0;border-bottom:1px solid rgba(232,160,180,.08)">
     <input type="checkbox" id="_sw_autoimg" ${store.get('autoImageEnabled',false)?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
 
@@ -22964,10 +22975,17 @@ pages.settings=()=>{
     </div>
   </label>
   <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px 0">
-    <input type="checkbox" id="_sw_autovoice" ${store.get('autoVoiceEnabled',ttsApi.autoVoice===true)===true?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
+    <input type="checkbox" id="_sw_autovoice" ${store.get('autoVoiceEnabled',true)===true?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
     <div style="flex:1">
-      <div style="font-size:13px;color:var(--ink)">自动语音</div>
-      <div style="font-size:10px;color:var(--ink-l);margin-top:2px">需同时在语音设置开启私聊自动朗读；关闭后只展示播放入口，点击才合成播放</div>
+      <div style="font-size:13px;color:var(--ink)">允许角色发送语音消息</div>
+      <div style="font-size:10px;color:var(--ink-l);margin-top:2px">允许显示语音气泡；默认点击后才合成播放。关闭也会停止私聊自动语音。</div>
+    </div>
+  </label>
+  <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px 0">
+    <input type="checkbox" id="_sw_autoplay" ${ttsApi.autoPlay===true?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
+    <div style="flex:1">
+      <div style="font-size:13px;color:var(--ink)">私聊自动合成并播放（消耗额度）</div>
+      <div style="font-size:10px;color:var(--ink-l);margin-top:2px">默认关闭。需明确开启且允许语音消息，收到语音才自动合成播放；也允许聊天点歌自动播放。</div>
     </div>
   </label>
   <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:10px 0;border-top:1px solid rgba(232,160,180,.08)">
@@ -23105,7 +23123,8 @@ pages.settings=()=>{
   }
 
   if($('#_sw_autoimg'))$('#_sw_autoimg').onchange=function(){store.set('autoImageEnabled',this.checked)}
-if($('#_sw_autovoice'))$('#_sw_autovoice').onchange=function(){store.set('autoVoiceEnabled',this.checked)}
+if($('#_sw_autovoice'))$('#_sw_autovoice').onchange=function(){store.set('autoVoiceEnabled',this.checked);if(!this.checked)stopChatAutoAudio()}
+if($('#_sw_autoplay'))$('#_sw_autoplay').onchange=function(){ttsApi.autoPlay=this.checked;saveTtsApi()}
 if($('#_sw_autobgmsg'))$('#_sw_autobgmsg').onchange=function(){store.set('autoBgMsgEnabled',this.checked);if(!this.checked)_cancelAutoMessages()}
 if($('#_sw_automoment'))$('#_sw_automoment').onchange=function(){store.set('autoMomentEnabled',this.checked)}
 if($('#_sw_stream'))$('#_sw_stream').onchange=function(){store.set('streamDisplay',this.checked)}
@@ -29483,10 +29502,14 @@ function openTtsApiEditor(){
       </div>
 
            <div class="card">
-        <div class="card-t">自动语音朗读</div>
+        <div class="card-t">语音消息与播放</div>
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0;border-bottom:1px solid rgba(0,0,0,0.05)">
           <input type="checkbox" id="_taauto" ${ttsApi.autoVoice===true?'checked':''} style="accent-color:var(--rose)">
-          <span style="font-size:12px;color:var(--ink)">私聊：自动合成并播放语音消息（消耗额度，受全局自动语音开关控制）；默认点击播放</span>
+          <span style="font-size:12px;color:var(--ink)">私聊：有概率将普通回复显示为语音消息（点击才合成播放）</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0">
+          <input type="checkbox" id="_taautoplay" ${ttsApi.autoPlay===true?'checked':''} style="accent-color:var(--rose)">
+          <span style="font-size:12px;color:var(--ink)">私聊：自动合成并播放语音（消耗额度，默认关闭，需允许语音消息；含聊天点歌自动播放）</span>
         </label>
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:6px 0">
           <input type="checkbox" id="_talive" ${(ttsApi.liveAutoVoice||false)?'checked':''} style="accent-color:var(--rose)">
@@ -29575,6 +29598,7 @@ function openTtsApiEditor(){
         speed:parseFloat(mb.querySelector('#_taspeed').value)||1.0,
         temperature:parseFloat(mb.querySelector('#_tatemp').value)||1.0,
         autoVoice:mb.querySelector('#_taauto').checked||false,
+        autoPlay:mb.querySelector('#_taautoplay').checked===true,
         liveAutoVoice:mb.querySelector('#_talive').checked||false,
         asrKey:mb.querySelector('#_tasrkey').value.trim(),
         asrBaseUrl:mb.querySelector('#_tasrbase').value.trim(),
@@ -37447,29 +37471,6 @@ function _stripSelfPrefix(text,c){
   return t.trim()
 }
 // ===== 后台主动消息系统 =====
-// ===== 后台无声保活引擎 =====
-let _silentAudio = null;
-function enableBackgroundKeepAlive() {
-  if (_silentAudio) return;
-  // 生成一段1秒的微弱无声WAV音频数据
-  const silentWav = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQQAAAAAAA==';
-  _silentAudio = new Audio(silentWav);
-  _silentAudio.loop = true;
-  _silentAudio.volume = 0.01;
-  
-  const startAudio = () => {
-    _silentAudio.play().then(()=>{
-      console.log('【后台保活】无声音频已启动，后台常驻生效');
-    }).catch(()=>{});
-    document.removeEventListener('click', startAudio);
-    document.removeEventListener('touchstart', startAudio);
-  };
-  // 用户首次点击屏幕时自动激活无声播放权限
-  document.addEventListener('click', startAudio);
-  document.addEventListener('touchstart', startAudio);
-}
-enableBackgroundKeepAlive();
-
 let _bgTimer=null
 let _lastBgCheck=Date.now()
 

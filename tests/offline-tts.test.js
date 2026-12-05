@@ -79,6 +79,7 @@ test('automatic synthesis filters offline prose and preserves already extracted 
   const h = harness();
   h.ctx.shouldTts = true; h.ctx.targetCharId = 'mock-char';
   h.ctx.chatAutoVoiceEnabled = () => true;
+  h.ctx.chatAutoAudioEpoch = 0; h.ctx.CHAT_AUTO_AUDIO_OWNER = 'chat-auto-audio';
   h.ctx.uid = () => 'mock-id'; h.ctx.document = { getElementById: () => null };
   h.ctx.getMsgs = () => [h.ctx._msgObj]; h.ctx.saveMsgs = () => {};
   const start = html.indexOf('      const ttsText=shouldTts?');
