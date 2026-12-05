@@ -3055,10 +3055,21 @@ function _stylePromptText(b,c){
   if(body) parts.push(_fillCharUser(body,c))
   const cons=[]
   if(b.pov) cons.push('视角：'+b.pov)
-  if(b.wordCount) cons.push('篇幅：'+b.wordCount)
+  const wordCount=String(b.wordCount||'').trim()
+  if(wordCount) cons.push((c.offlineMode?'篇幅（明确偏好，优先于线下通用篇幅要求）：':'篇幅：')+wordCount)
   if(b.forbid) cons.push('禁忌：'+b.forbid)
   if(cons.length) parts.push('【写作约束】'+cons.join('；'))
   return parts.join('\n')
+}
+function _offlineStoryLengthPrompt(c){
+  if(!c?.offlineMode) return ''
+  const hasExplicitWordCount=(c.styleBookIds||[]).some(id=>{
+    const b=styleBooks.find(item=>item.id===id)
+    return b&&b.enabled&&b.type!=='card'&&String(b.wordCount||'').trim()&&(b.position==='jailbreak'||_styleScope(b)==='all'||_styleScope(b)==='offline')
+  })
+  const bodyScope='字数只统计完整叙事正文，不统计状态栏、HTML卡片、元数据或标签。'
+  if(hasExplicitWordCount) return `剧情正文篇幅遵循已绑定文风预设中的明确字数偏好，默认线下字数目标不适用。${bodyScope}完整呈现场景推进，保持信息密度，禁止重复、注水或为达字数硬凑。`
+  return `剧情正文目标为2000-3000字，且不少于2000字。${bodyScope}写成具有完整起承转合的场景，推动人物互动与剧情变化；保持信息密度，禁止重复、注水或为达字数硬凑。`
 }
 // 迁移：互动卡片曾存在世界书里，现归预设（输出格式属于预设）
 ;(function migrateWorldBookCards(){
@@ -4913,7 +4924,7 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
 
     // 基础线下小说剧情指令（无论是否绑定预设都必须强制生效）
     s+=`
-你现在要写的是小说体文字。每次回复是一段完整的场景片段，2000字以上。
+ 你现在要写的是小说体文字。每次回复是一段完整的场景片段。${_offlineStoryLengthPrompt(c)}
 
 【怎么写出有血有肉的场景】
 1. 【先铺环境再写人】每段开头用1-2句话交代空间感：光线、温度、声音、气味。不是写说明文——"午后的阳光从百叶窗缝隙里切进来，把他侧脸劈成一半亮一半暗"比"房间里阳光很好"强十倍。
@@ -10421,7 +10432,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     if(c.offlineMode && !_cardHit){
       const _hasHtmlPreset = (c.styleBookIds||[]).some(id=>{const b=styleBooks.find(x=>x.id===id);return b&&b.enabled&&b.type!=='card'&&b.position!=='jailbreak'&&/<[a-zA-Z][^>]{5,}>/.test(b.content||'')});
       if(_hasHtmlPreset){
-        forcedTag += '\n\n【追加指令：HTML小剧场卡片】你的本次回复必须严格按顺序包含以下三部分（缺一不可！）：\n\n【第一部分·状态栏】⚠️放在回复最顶部，不可省略！按照世界书/预设中定义的状态栏格式输出。没有状态栏=回复不合格。这是最容易被遗漏的部分！\n\n【第二部分·剧情正文】小说正文剧情，至少200字，这是最重要的部分。\n\n【第三部分·HTML卡片】根据预设中的HTML模板格式输出完整HTML卡片代码（直接以<style>或<div>开头，禁止输出<!DOCTYPE>、<html>、<head>、<body>等外壳标签）。\n\n🚨最终检查清单（输出前逐项确认）：\n✅ 第一部分状态栏？——必须有，放最顶部，最容易遗漏！\n✅ 第二部分剧情正文？——必须有\n✅ 第三部分HTML卡片？——必须有';
+        forcedTag += '\n\n【追加指令：HTML小剧场卡片】你的本次回复必须严格按顺序包含以下三部分（缺一不可！）：\n\n【第一部分·状态栏】按照世界书/预设中定义的状态栏格式输出，并且不计入剧情正文篇幅。\n\n【第二部分·剧情正文】'+_offlineStoryLengthPrompt(c)+'\n\n【第三部分·HTML卡片】根据预设中的HTML模板格式输出完整HTML卡片代码（直接以<style>或<div>开头，禁止输出<!DOCTYPE>、<html>、<head>、<body>等外壳标签）；HTML卡片不计入剧情正文篇幅。\n\n输出前确认状态栏、完整剧情正文和完整HTML卡片均已包含。';
       }
     }
 
