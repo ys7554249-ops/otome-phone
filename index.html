@@ -7398,9 +7398,11 @@ window.openNewFriends = () => {
     });
   });
 };
-pages.home=()=>{
-  applyBeauty()
-  updateActiveChar()
+pages.home=(preview=false)=>{
+  if(!preview){
+    applyBeauty()
+    updateActiveChar()
+  }
   
   const n=isN(), my=getMyChars(), c=my.find(x=>x.id===activeCharId)||my[0]||{id:'',name:'暂无联系人',personality:'',relation:'',mood:'',status:'点击邂逅添加角色',quote:'世界好安静...',avatar:'',worldBookIds:[]}
   
@@ -7449,7 +7451,7 @@ const glassBorder=hasPhoto?'rgba(255,255,255,.12)':(n?'rgba(200,180,220,.1)':'rg
 const daysTogether = Math.max(1, Math.floor((Date.now() - new Date(c.createTime || Date.now()).getTime()) / 86400000));
 let fakeBattery = Math.floor(30 + Math.random() * 60);
 // 尝试获取真实电量
-if(navigator.getBattery){
+if(!preview && navigator.getBattery){
   navigator.getBattery().then(bat=>{
     const realPct = Math.floor(bat.level * 100);
     const el = document.querySelector('#_realbattery');
@@ -7820,6 +7822,8 @@ _s3grid.appendChild(roomBtn(_usageIcon(_c3accent,26),'用量统计',()=>render('
   `
   p.appendChild(dots)
 
+  // Return a detached visual tree before navigation, timers and event bindings.
+  if(preview)return p
   app.appendChild(p)
 
   // ===== 滑动手势 =====
@@ -24022,51 +24026,104 @@ body.querySelector('#_impbeauty')?.addEventListener('click',()=>{
   let _cssPreviewOn = false
   let _cssPvFrame = null
   let _cssPvClose = null
+  let _cssPvObserver = null
+  let _cssPvScene = 'home'
+  let _cssPvEditor = null
+  let _cssPvHome = null
 
-  // 构造预览文档：内置一份基础样式，再把用户 CSS 追加在最末尾，保证能被覆盖
+  // Reuse styles and detached home markup; never run application code in the frame.
   const _buildCssPreviewDoc = (cssText)=>{
-    const _base = `
-*{margin:0;padding:0;box-sizing:border-box}
-:root{--rose:#e8a0b4;--rose-l:#f5d5de;--rose-d:#c47a92;--cream:#fef8f4;--ink:#4a3a3a;--ink-l:#8a7a7a;--lav:#c5b8d4;--gold:#d4a574;--bar-bg:rgba(254,248,244,.95)}
-html,body{height:auto}
-body{background:var(--cream);color:var(--ink);font-family:'Noto Serif SC',Georgia,serif;padding:12px;line-height:1.7}
-#app{width:100%}
-.page{position:relative;display:block}
-.card{padding:14px 16px;margin-bottom:10px;border-radius:14px;background:rgba(255,255,255,.6);border:1px solid rgba(232,160,180,.1)}
-.card-t{font-size:11px;color:var(--rose-d);letter-spacing:1.5px;margin-bottom:6px;font-weight:500}
-.btn-main{padding:11px;border-radius:20px;background:linear-gradient(135deg,#f5d5de,#f0c8d4);color:var(--ink);text-align:center;font-size:12px;margin-bottom:8px}
-.btn-sub{padding:10px;border-radius:18px;background:rgba(255,255,255,.7);border:1px solid rgba(232,160,180,.18);color:var(--ink);text-align:center;font-size:12px}
-._pvrow{display:flex;margin-bottom:8px}
-._pvrow.r{justify-content:flex-end}
-._bubble{display:inline-block;max-width:80%;padding:10px 14px;font-size:13px;line-height:1.8;word-break:break-word}
-._bubble-self{background:rgba(245,213,222,.55);border-radius:18px 18px 4px 18px;border:1px solid rgba(232,160,180,.12)}
-._bubble-other{background:rgba(255,255,255,.85);border-radius:4px 18px 18px 18px;border:1px solid rgba(232,160,180,.12)}
-`
-    const _safeCss = String(cssText||'').replace(/<\//g,'<\\/')
-    return '<!DOCTYPE html><html><head><meta charset="utf-8">'
-      + '<meta name="viewport" content="width=device-width,initial-scale=1">'
-      + '<style>' + _base + '</style>'
-      + '<style id="_pvUserCss">' + _safeCss + '</style>'
-      + '</head><body><div id="app" class="page">'
-      + '<div class="card"><div class="card-t">卡片标题</div>'
-      + '<div style="font-size:12px">这是一段正文，用来查看文字颜色、字体和卡片背景的效果。</div></div>'
-      + '<div class="btn-main">主按钮</div>'
-      + '<div class="btn-sub">次按钮</div>'
-      + '<div class="_pvrow"><div class="_bubble _bubble-other">这是对方的气泡预览</div></div>'
-      + '<div class="_pvrow r"><div class="_bubble _bubble-self">这是你的气泡预览</div></div>'
-      + '<div class="card" style="margin-top:10px"><div class="card-t">输入框</div>'
-      + '<input placeholder="聊点什么…" style="width:100%;padding:9px 11px;border-radius:10px;border:1px solid rgba(232,160,180,.15);background:#fff;font-size:12px"></div>'
-      + '</div></body></html>'
+    const doc = document.implementation.createHTMLDocument('CSS 预览')
+    const meta = doc.createElement('meta')
+    meta.httpEquiv = 'Content-Security-Policy'
+    meta.content = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' https: http:; img-src data: blob: https: http:; font-src data: https: http:; base-uri 'none'; form-action 'none'"
+    doc.head.appendChild(meta)
+    const viewport = doc.createElement('meta')
+    viewport.name = 'viewport'
+    viewport.content = 'width=device-width,initial-scale=1'
+    doc.head.appendChild(viewport)
+    for(const node of document.head.querySelectorAll('style,link[rel="stylesheet"]')){
+      if(node.id==='_customCSS' || node.id==='_userForceCSS')continue
+      const copy=node.cloneNode(true)
+      if(copy.tagName==='LINK')copy.href=node.href
+      doc.head.appendChild(copy)
+    }
+    for(const [from,to] of [[document.documentElement,doc.documentElement],[document.body,doc.body]]){
+      for(const attr of from.attributes){
+        if(attr.name==='class'||attr.name==='style'||attr.name==='lang'||attr.name.startsWith('data-'))to.setAttribute(attr.name,attr.value)
+      }
+    }
+    const shell=app.cloneNode(false)
+    doc.body.appendChild(shell)
+    if(['home','desktop','calendar'].includes(_cssPvScene)){
+      const home=_cssPvHome.cloneNode(true)
+      const slider=home.querySelector('#_homeslider')
+      const index=['home','desktop','calendar'].indexOf(_cssPvScene)
+      slider.style.transform=`translateX(-${index*100/3}%)`
+      // Keep all three siblings for structural selectors; scroll the selected screen.
+      for(const screen of slider.children){
+        screen.style.overflowY='auto'
+        screen.style.minHeight='0'
+      }
+      const lockBody=slider.children[0].lastElementChild
+      lockBody.style.flex='1 0 auto'
+      lockBody.style.minHeight='620px'
+      shell.appendChild(home)
+    }else{
+      const page=doc.createElement('div')
+      page.className='page'+(_cssPvScene==='chat'?' plum-chat-page':'')
+      page.style.background=bgNow()
+      page.innerHTML='<div class="app-topbar" style="padding:14px;flex-shrink:0;background:var(--bar-bg)">'+(_cssPvScene==='chat'?'聊天预览':'通用组件')+'</div>'
+      if(_cssPvScene==='chat'){
+        page.innerHTML+='<div id="_msglist" style="flex:1;min-height:0;overflow-y:auto;padding:6px 10px;display:flex;flex-direction:column;gap:16px">'+[false,true,false,true].map((self,i)=>{
+          const visual=getBubbleStyle(self,isN())
+          return '<div class="_msgrow" data-idx="'+i+'" style="display:flex;flex-direction:column;align-items:'+(self?'flex-end':'flex-start')+';padding:'+(self?'0 0 0 40px':'0 40px 0 0')+'"><div style="display:flex;align-items:flex-start;gap:8px;width:100%;min-width:0;flex-direction:'+(self?'row-reverse':'row')+'"><div style="flex:0 0 30px">'+avatarEl('',30)+'</div><div class="_bubble _bubble-'+(self?'self':'other')+'" style="'+escHtml(visual.style)+';color:'+escHtml(visual.color)+';padding:10px 14px;line-height:1.8;word-break:break-word">'+(self?'这是你的消息，用来查看气泡和文字样式。':'这是对方的消息。预览使用示例文字，不发送请求。')+'</div></div></div>'
+        }).join('')+'</div><div style="padding:12px;flex-shrink:0"><textarea class="tarea" placeholder="聊点什么…" readonly></textarea><div class="btn-main">发送</div></div>'
+      }else{
+        page.innerHTML+='<div style="flex:1;min-height:0;overflow-y:auto;padding:16px"><div class="card"><div class="card-t">卡片标题</div><p>正文、背景、边框和字体预览。</p></div><div class="list-item">列表项目</div><div class="card"><input class="inp" placeholder="输入框"><textarea class="tarea" rows="3" placeholder="多行文本"></textarea><select class="inp"><option>选择项目</option></select></div><div class="btn-main">主按钮</div><div class="btn-sub" style="margin-top:12px">次按钮</div><div class="card" style="margin-top:16px">滚动到底部，检查完整组件效果。</div></div>'
+      }
+      shell.appendChild(page)
+    }
+    shell.querySelectorAll('script,iframe,object,embed,link,meta,base').forEach(node=>node.remove())
+    shell.querySelectorAll('*').forEach(node=>{
+      for(const attr of [...node.attributes]){
+        if(attr.name.startsWith('on')||['action','formaction','srcdoc'].includes(attr.name)||(['href','xlink:href'].includes(attr.name)&&!attr.value.startsWith('#')))node.removeAttribute(attr.name)
+      }
+    })
+    const userStyle=doc.createElement('style')
+    userStyle.id='_pvUserCss'
+    userStyle.textContent=String(cssText||'')
+    doc.head.appendChild(userStyle)
+    const force=document.getElementById('_userForceCSS')
+    if(force)doc.head.appendChild(force.cloneNode(true))
+    // Style is a raw-text element: prevent serialized CSS from closing its tag.
+    doc.querySelectorAll('style').forEach(style=>{style.textContent=style.textContent.replace(/</g,'\\3c ')})
+    return '<!DOCTYPE html>'+doc.documentElement.outerHTML
   }
 
+  const _updateCssPreviewStatus = ()=>{
+    const saved=(_cssTa ? _cssTa.value : '')===store.get('customCSS','')
+    const status=document.getElementById('_cssPvStatus')
+    const label=document.getElementById('_cssPvEditorLabel')
+    if(status)status.textContent=saved?'当前 CSS 已保存，正在预览已保存的效果。':'当前 CSS 有未保存的修改，预览实时更新；点击“应用并保存”后生效。'
+    if(label)label.textContent=saved?'编辑 CSS（已保存）':'编辑 CSS（有未保存的修改）'
+  }
   const _applyCssPreview = ()=>{
+    _updateCssPreviewStatus()
     if(_cssPvFrame && _cssPvFrame.isConnected){
       _cssPvFrame.srcdoc = _buildCssPreviewDoc(_cssTa ? _cssTa.value : '')
     }
   }
-  const _onCssInput = ()=>{ if(_cssPreviewOn) _applyCssPreview() }
+  const _onCssInput = ()=>{
+    if(_cssPvEditor && _cssTa)_cssPvEditor.value=_cssTa.value
+    if(_cssPreviewOn) _applyCssPreview()
+  }
   function stopCssPreview(){
     _cssPreviewOn = false
+    if(_cssPvObserver)_cssPvObserver.disconnect()
+    _cssPvObserver = null
+    _cssPvEditor = null
+    _cssPvHome = null
     _cssPvFrame = null
     if(_cssTa) _cssTa.removeEventListener('input', _onCssInput)
     if(typeof _cssPvClose === 'function'){ try{ _cssPvClose() }catch(e){} }
@@ -24077,29 +24134,45 @@ body{background:var(--cream);color:var(--ink);font-family:'Noto Serif SC',Georgi
     _prevBtn.onclick = ()=>{
       if(_cssPreviewOn){ stopCssPreview(); return }
       const cssText = _cssTa ? _cssTa.value : ''
+      _cssPvScene = 'home'
+      _cssPvHome = pages.home(true)
       showModal('CSS 预览',(mb,close)=>{
         _cssPvClose = close
         mb.innerHTML = `
-          <div style="font-size:11px;color:var(--ink-l);line-height:1.7;margin-bottom:10px">下面是用当前输入框里的 CSS 渲染的效果（实时更新，尚未保存）</div>
-          <iframe id="_cssPvFrame" style="width:100%;height:min(56vh,380px);border:1px solid rgba(232,160,180,.2);border-radius:14px;background:#fef8f4;display:block"></iframe>
+          <div id="_cssPvStatus" role="status" style="font-size:11px;color:var(--ink-l);line-height:1.7;margin-bottom:10px"></div>
+          <label style="display:block;margin-bottom:8px">预览场景
+            <select id="_cssPvScene" class="inp" style="padding:8px"><option value="home">主页</option><option value="desktop">主页应用桌面</option><option value="calendar">主页日历</option><option value="chat">聊天</option><option value="components">通用组件</option></select>
+          </label>
+          <iframe id="_cssPvFrame" title="自定义 CSS 效果预览" sandbox="" referrerpolicy="no-referrer" style="width:100%;height:min(56vh,480px);border:1px solid rgba(232,160,180,.2);border-radius:14px;background:#fef8f4;display:block"></iframe>
+          <label style="display:block;margin-top:10px"><span id="_cssPvEditorLabel">编辑 CSS</span><textarea id="_cssPvEditor" class="tarea" rows="3" style="font-family:monospace;user-select:text;max-height:160px;overflow:auto"></textarea></label>
           <div style="display:flex;gap:8px;margin-top:12px">
             <div class="btn-main" id="_cssPvApply" style="flex:1;margin:0;padding:10px;font-size:12px">应用并保存</div>
             <div class="btn-sub" id="_cssPvCloseBtn" style="flex:1;margin:0;padding:10px;font-size:12px">关闭</div>
           </div>
         `
         _cssPvFrame = mb.querySelector('#_cssPvFrame')
+        _cssPvEditor = mb.querySelector('#_cssPvEditor')
+        _cssPvEditor.value = cssText
+        _updateCssPreviewStatus()
+        _cssPvEditor.oninput = ()=>{
+          if(_cssTa)_cssTa.value=_cssPvEditor.value
+          _applyCssPreview()
+        }
+        mb.querySelector('#_cssPvScene').onchange = e=>{
+          _cssPvScene=e.target.value
+          _applyCssPreview()
+        }
         _cssPvFrame.srcdoc = _buildCssPreviewDoc(cssText)
         _cssPreviewOn = true
         // 点遮罩关闭弹窗时同步复位按钮状态
         const _mask = mb.closest('.modal-mask')
         if(_mask && window.MutationObserver){
-          const _mo = new MutationObserver(()=>{
-            if(!_mask.isConnected){
-              _mo.disconnect()
+          _cssPvObserver = new MutationObserver(()=>{
+            if(!_mask.isConnected || !_cssTa.isConnected){
               if(_cssPvClose === close) stopCssPreview()
             }
           })
-          _mo.observe(document.body,{childList:true,subtree:true})
+          _cssPvObserver.observe(document.body,{childList:true,subtree:true})
         }
         if(_cssTa) _cssTa.addEventListener('input', _onCssInput)
         mb.querySelector('#_cssPvCloseBtn').onclick = ()=>stopCssPreview()
