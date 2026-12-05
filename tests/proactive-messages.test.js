@@ -118,6 +118,17 @@ test('identical historical output is not saved or notified again', async () => {
   assert.equal(h.messages.length, 2);
   assert.equal(h.notifications.length, 0);
 });
+test('background photo-only output is skipped and mixed output retains only dialogue', async () => {
+  for (const reply of ['[图片] 桌面和耳机', '刚收拾好桌子就想起你了\n[图片] 桌面和耳机']) {
+    const h = harness(); h.advance(); const pending = h.tick();
+    assert.match(h.calls[0].args[1], /后台主动消息仅支持文字/);
+    h.calls[0].resolve(reply); await pending;
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.messages.some(m => m.text.includes('[图片]')), false);
+    assert.equal(h.notifications.length, reply.startsWith('[图片]') ? 0 : 1);
+    if (h.notifications.length) assert.equal(h.messages.at(-1).text, '刚收拾好桌子就想起你了');
+  }
+});
 test('checkup cancellation aborts signal and drops late JSON response', async () => {
   const h = harness(); const pending = h.check();
   h.c._cancelAutoMessages();

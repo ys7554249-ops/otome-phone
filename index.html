@@ -5084,7 +5084,7 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
    这些口头禅和断句方式要符合你的性格——话多的人连珠炮"然后然后然后"，高冷的人惜字如金偶尔蹦一个"就…那样吧"，急性子说话东一句西一句跳着来。
 ${store.get('autoVoiceEnabled', true) ? `6. 【语音消息功能】（极其重要）：如果你想给对方发语音，或者对方要求听你的声音，**必须**在你具体要说的那句话开头加上 \`[语音回复]\` 标记！\n   - 【字数严格限制】：模拟微信真实发语音习惯，单条语音严禁超过 20 个字（相当于 2~5 秒）！长篇解释或吐槽必须用普通打字发送，严禁发超长语音！\n   - 正确示例：\`[语音回复] 笨蛋，早点睡吧，晚安。\`\n   - 错误示例：不要说"我发过去了"却不写台词，更严禁一段语音发几十上百字！` : `6. 【警告】：当前系统禁用了语音功能，绝对不要发送任何语音消息，也不要使用[语音回复]等标记！`}
 ${store.get('autoImageEnabled',false)
-  ? `7. 【发图片能力】如果你决定给对方发一张照片（自拍、风景、食物、截图等），请在消息里写 [图片] 加上简短描述，例如"[图片] 刚拍的自拍"。系统会自动生成对应的图片。不要只是口头说"我拍好了"却不发出来！想发就直接写[图片]！`
+  ? `7. 【发图片能力】如果你决定给对方发一张照片（自拍、风景、食物、截图等），请单独一行写 [图片] 加上简短画面描述，系统会自动生成对应的图片。画面描述仅供生图使用，不会显示为聊天对白。同一轮另起一行说一句符合你的性格和当前上下文的自然聊天短句；已有自然对白就无需重复补话。用户明确要求只发照片、不要文字时，允许仅输出图片行，此例外优先于连发消息和留接话钩子的要求。不要只是口头说"我拍好了"却不发出来！`
   : `7. 【图片功能已关闭】当前系统已关闭自动生图。绝对不要主动发送图片，不要输出 [图片]，也不要说“我发张照片”“图片生成中”之类的话。如果用户要求看照片，只能用文字回复，不能调用生图功能。`}
 10.【转账处理】当对方给你发了转账（聊天记录中有"[转账] X元"的消息），你必须根据自身性格和当时情境决定收下还是退还：
    - 收下转账：在回复中单独一行写 [收转账]
@@ -6272,6 +6272,47 @@ function refListOf(opts){
 }
 
 
+// Chat photos use identity references only when the character is in the shot.
+function chatPhotoRequest(desc,charId,structured={}){
+  const text=(desc||'').replace(/^\[图片\]\s*/,'').trim()
+  const explicitPerson=/自拍|角色出镜|本人出镜|我的近照|我的照片|我的穿搭|\bselfie\b|\bself portrait\b/i.test(text)
+  const negatedPerson=/不(?:要|是)?自拍|没有人物|无人(?:物)?|纯场景|\bno people\b|\bwithout people\b/i.test(text)
+  const hasCharacter=structured.subject==='character'?true:structured.subject==='scene'?false:
+    typeof structured.hasCharacter==='boolean'?structured.hasCharacter:!negatedPerson&&(!text||explicitPerson)
+  const c=charList.find(x=>x.id===charId)||{}
+  const profile=c.gender||c.personality||''
+  const gender=/女|female/i.test(profile)?'1girl':/男|\bmale\b/i.test(profile)?'1boy':'1person'
+  const base=imgApi.provider==='novelai'?'masterpiece, best quality':'realistic photography, high detail, natural lighting'
+  // Discard unstructured model tags for scene-only shots: they may force a portrait.
+  const content=structured.prompt&&(hasCharacter||structured.subject==='scene'||structured.hasCharacter===false)
+    ? structured.prompt : (text||'自拍')
+  const refs=hasCharacter?[charRef(charId)]:[]
+  if(hasCharacter&&structured.includePersona===true)refs.push(personaRef())
+  const prompt=`${base}, ${content}, ${hasCharacter?gender+', natural pose':'no people, no portraits'}, single natural candid photo, no collage, no captions, no watermark`+
+    (hasCharacter?' . Use reference images only for character identity and facial appearance. Create a new setting and composition. Do not copy the reference background or display the reference image inside a screen, frame or inset.':'')
+  return {prompt,opts:{refs:refs.filter(Boolean),strength:c.refStrength}}
+}
+
+function chatPhotoHtml(message,radius='12px'){
+  const desc=(message.text||'').replace(/^\[图片\]\s*/,'').trim()
+  if(!message.image)return `<div class="_chat-photo" style="border-radius:${radius};padding:24px;max-width:240px" role="status">${message.imageError?'图片生成失败':'图片尚未生成'}</div>`
+  const id='_chatphoto_'+uid(),src=message.image
+  setTimeout(async()=>{
+    const el=document.getElementById(id)
+    if(!el)return
+    const url=src.startsWith('img_')?await loadImage(src):src
+    if(!url){el.alt='图片加载失败';return}
+    el.src=url
+    el.onclick=()=>showModal('查看图片',(body,close)=>{
+      body.innerHTML=`<img src="${escHtml(url)}" alt="${escHtml(desc||'聊天照片')}" style="width:100%;max-height:70vh;object-fit:contain"><button class="btn-main" data-download>下载</button><button class="btn-sub" data-close>关闭</button>`
+      body.querySelector('[data-close]').onclick=close
+      body.querySelector('[data-download]').onclick=()=>downloadImage(src,'chat_img_'+Date.now()+'.png')
+    })
+    el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click()}}
+  },0)
+  return `<div class="_chat-photo" style="border-radius:${radius};overflow:hidden;max-width:240px"><img id="${id}" data-chimg="${escHtml(src)}" alt="${escHtml(desc||'聊天照片')}" tabindex="0" role="button" aria-label="查看聊天照片" style="width:100%;display:block;max-height:200px;object-fit:cover;cursor:pointer"></div>`
+}
+
 // ===== 免费翻译，不调用聊天 API =====
 async function translateText(text,targetLang){
   const langMap={'中文':'zh','英文':'en','日文':'ja','韩文':'ko','法文':'fr','德文':'de','西班牙文':'es','俄文':'ru'}
@@ -6476,7 +6517,8 @@ ${styleRules}
 
 【输出格式】
 严格只返回JSON，不要返回任何其他文字：
-{"prompt":"完整的英文正向提示词","negative":"完整的英文负面提示词","思路":"一句中文说明当前画面"}
+{"prompt":"完整的英文正向提示词","negative":"完整的英文负面提示词","思路":"一句中文说明当前画面","subject":"scene或character","hasCharacter":false,"includePersona":false}
+subject仅在角色明确出镜/自拍时为character，hasCharacter同步为true。桌面、风景、食物、物件为scene，不含人物、皮肤、脸部或性别tag。includePersona仅在互动对象也明确出镜时为true。上述人物外貌要求仅适用于人物出镜的画面。
 
 负面词必须包含：
 ${isNAI
@@ -6515,7 +6557,8 @@ async function smartGenImage(charId){
   const oldNeg=imgApi.negativePrompt
   if(result.negative) imgApi.negativePrompt=result.negative
   
-  const url=await genImage(result.prompt,{refs:[charRef(charId)],strength:(charList.find(x=>x.id===(charId||activeCharId))||{}).refStrength})
+  const photo=chatPhotoRequest(result['思路']||result.prompt,charId||activeCharId,result)
+  const url=await genImage(photo.prompt,photo.opts)
   
   imgApi.negativePrompt=oldNeg
   
@@ -12787,43 +12830,7 @@ if(_htmlCardHit){
       </div>
     </div>`
       }else if(txt.startsWith('[图片]') && !/<(?:status|ztl|plot|StatusBar)\b/i.test(txt)){
-  const info=txt.replace('[图片]','').trim()
-  const imgSrc=m.image||''
-  const pimgId='_pimg_'+uid()
-  const loadingId='_pload_'+uid()
-  bubbleContent=`
-    <div style="border-radius:${radius};overflow:hidden;max-width:240px">
-      ${
-        imgSrc
-        ? `<img id="${pimgId}" data-chimg="${escHtml(imgSrc)}" src="" style="width:100%;display:block;max-height:200px;object-fit:cover;cursor:pointer">`
-        : `<div id="${loadingId}" style="height:120px;background:${n?'rgba(255,255,255,.06)':'rgba(245,213,222,.2)'};display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px">
-             ${I.camera(n?'#b8a8c8':'var(--ink-l)',28)}
-             <div style="font-size:10px;color:${n?'#a898b8':'var(--ink-l)'}">图片生成中...</div>
-           </div>`
-      }
-      ${info?`<div style="padding:8px 14px;background:${bg};font-size:12px;color:${clr};line-height:1.7">${escHtml(info)}</div>`:''}
-    </div>`
-        if(imgSrc){
-  setTimeout(async()=>{
-    const el=$('#'+pimgId)
-    if(!el)return
-    let displayUrl=imgSrc
-    if(imgSrc.startsWith('img_')) displayUrl=await loadImage(imgSrc)
-    if(displayUrl) el.src=displayUrl
-    el.onclick=()=>{showModal('查看图片',(mb2,close2)=>{mb2.innerHTML=`<div style="text-align:center"><img src="${displayUrl}" style="width:100%;max-height:70vh;object-fit:contain;border-radius:12px"><div style="display:flex;gap:8px;margin-top:12px"><div class="btn-main" id="_cpimgdl" style="flex:1;margin:0">下载</div><div class="btn-sub" id="_cpimg" style="flex:1;margin:0">关闭</div></div></div>`;mb2.querySelector('#_cpimg').onclick=close2;mb2.querySelector('#_cpimgdl').onclick=()=>{downloadImage(imgSrc,'chat_img_'+Date.now()+'.png')}})}
-  },50)
-}else{
-  setTimeout(()=>{
-    const el=$('#'+loadingId)
-    if(el){
-      el.innerHTML=`
-        ${I.camera(n?'#b8a8c8':'var(--ink-l)',28)}
-        <div style="font-size:10px;color:${n?'#a898b8':'var(--ink-l)'}">图片生成失败</div>
-      `
-    }
-  },300000)
-}
-
+        bubbleContent=chatPhotoHtml(m,radius)
       }else if(_msgIsOffline(m)){
         // 线下小说模式：旁白/对话分离渲染
         // m.mode 是精确判断（新消息都会带）；老消息没 mode 时用"当前是线下模式且这条消息超过80字"作兜底
@@ -15478,15 +15485,8 @@ let bubbleStyle = isOnlySticker
           <div style="padding:12px 16px;background:${bg};font-size:12px;color:${clr};line-height:2;white-space:pre-wrap;max-height:300px;overflow-y:auto">${escHtml(info)}</div>
         </div>`;
   }else if(txt.startsWith('[图片]')){
-    const info=txt.replace('[图片]','').trim();
-    bubbleContent=`
-      <div style="border-radius:${radius};overflow:hidden;max-width:240px">
-        <div style="height:120px;background:${n?'rgba(255,255,255,.06)':'rgba(245,213,222,.2)'};display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px">
-          ${I.camera(n?'#b8a8c8':'var(--ink-l)',28)}
-          <div style="font-size:10px;color:${n?'#a898b8':'var(--ink-l)'}">图片生成中...</div>
-        </div>
-        ${info?`<div style="padding:8px 14px;background:${bg};font-size:12px;color:${clr};line-height:1.7">${escHtml(info)}</div>`:''}
-      </div>`;
+    const photoMessage=getMsgs(c.id).findLast(message=>message.text===text&&message.time===timeStr)
+    bubbleContent=chatPhotoHtml(photoMessage||{text},radius)
   }else if(/<(?:style|div|section|table|article|ul|ol|main|header|figure)\b[\s\S]*<\/(?:style|div|section|table|article|ul|ol|main|header|figure)\s*>/i.test(txt)){
       // HTML 互动卡片：本函数不做卡片渲染，交给主渲染器统一处理
       row.remove();
@@ -16188,34 +16188,18 @@ if(document.getElementById('_msglist') && activeCharId === targetCharId){
  if(imgApi.key && !c.offlineMode && store.get('autoImageEnabled',false)
 ){
   const checkArr=getMsgs(targetCharId)
-  const pendingPics=checkArr.filter(m=>m.from==='c'&&m.text&&m.text.includes('[图片]')&&!m.image)
+   const pendingPics=checkArr.filter(m=>m.from==='c'&&m.text&&m.text.startsWith('[图片]')&&!m.image&&!m.imageError)
   if(pendingPics.length){
     ;(async()=>{
       for(const pm of pendingPics){
         try{
           const desc=pm.text.replace(/\[图片\]\s*/g,'').trim()||'自拍'
 
-          let oldNeg2=imgApi.negativePrompt
-// 直接用人设拼提示词，绕开 Gemini，确保一定能走到 genImage
-const isNAI = imgApi.provider === 'novelai'
-const charProfile = ((c.gender||'') + ' ' + (c.personality||'') + ' ' + (c.relation||'') + ' ' + (c.intro||'') + ' ' + (c.name||'')).toLowerCase()
-const isMaleChar = /男|他|少年|男生|男性|哥哥|弟弟|王子|先生|帅/.test(charProfile) &&
-  !/女|她|少女|女生|女性|姐姐|妹妹|御姐|公主|小姐/.test(charProfile)
-const isFemaleChar = /女|她|少女|女生|女性|姐姐|妹妹|御姐|公主|小姐|姑娘/.test(charProfile) &&
-  !/男|他|少年|男生|男性|哥哥|弟弟/.test(charProfile)
-
-const genderTags = isFemaleChar
-  ? '1girl, beautiful girl, solo'
-  : isMaleChar
-    ? '1boy, handsome boy, solo'
-    : '1person, solo'
-
-const prompt = isNAI
-  ? `masterpiece, best quality, newest, very aesthetic, absurdres, ${genderTags}, ${desc}, detailed face, expressive eyes, natural pose, suitable clothing, appropriate background, beautiful composition`
-  : `realistic photography, professional photography, natural skin texture, high detail, sharp focus, ${genderTags}, ${desc}, looking at viewer, detailed face, soft lighting`
+const photo=chatPhotoRequest(desc,targetCharId)
+const prompt=photo.prompt
 if(!store.get('autoImageEnabled',false)){
   const arr5=getMsgs(targetCharId)
-  const fi=arr5.findIndex(m=>m.from==='c'&&m.text===pm.text&&!m.image)
+  const fi=arr5.findIndex(m=>m.from==='c'&&m.text===pm.text&&m.time===pm.time&&!m.image)
   if(fi>=0){
     arr5.splice(fi,1)
     saveMsgs(targetCharId,arr5)
@@ -16223,13 +16207,12 @@ if(!store.get('autoImageEnabled',false)){
   continue
 }
 
-const url=await genImage(prompt,{refs:[charRef(targetCharId)],strength:c.refStrength})
-imgApi.negativePrompt=oldNeg2
+const url=await genImage(prompt,photo.opts)
 
 if(!url){
   const arr5=getMsgs(targetCharId)
-  const fi=arr5.findIndex(m=>m.from==='c'&&m.text===pm.text&&!m.image)
-  if(fi>=0){arr5.splice(fi,1);saveMsgs(targetCharId,arr5)}
+  const fi=arr5.findIndex(m=>m.from==='c'&&m.text===pm.text&&m.time===pm.time&&!m.image)
+  if(fi>=0){arr5[fi].imageError=true;saveMsgs(targetCharId,arr5)}
   window._chatForceBottom = false;
   if(document.getElementById('_msglist')&&activeCharId===targetCharId) render('chat')
   continue
@@ -16240,7 +16223,7 @@ if(url){
 
             const arr4=getMsgs(targetCharId)
             for(let i=arr4.length-1;i>=0;i--){
-              if(arr4[i].from==='c'&&arr4[i].text===pm.text&&!arr4[i].image){
+              if(arr4[i].from==='c'&&arr4[i].text===pm.text&&arr4[i].time===pm.time&&!arr4[i].image){
                 arr4[i].image=finalImg
                 break
               }
@@ -16276,30 +16259,39 @@ if(url){
     const _userAlreadyWantImg = imgApi.key && !c.offlineMode && store.get('autoImageEnabled',false)
  && texts.some(t => /发.*(图|照片|自拍)|看看你|拍.*给我|来张|想看你|照片|自拍/.test(t))
     if(!c.offlineMode && imgApi.key && store.get('autoImageEnabled',false)
- && !_userAlreadyWantImg && Math.random() < 0.15) {
+ && !_userAlreadyWantImg && !processedLines.some(x=>/\[图片\]/.test(x.text)) && Math.random() < 0.15) {
       (async()=>{
         try{
           const lastTexts = processedLines.map(x=>x.text).join('\n')
           const _charGenderHint = ((c.gender||'')+(c.intro||'')).match(/女|她|少女|姑娘|女生|姐姐|妹妹|御姐/) ? '女性角色，prompt必须用1girl' : ((c.gender||'')+(c.intro||'')).match(/男|他|少年|男生|哥哥|弟弟/) ? '男性角色，prompt必须用1boy' : ''
           const decision = await askAIJson(
             '只返回JSON',
-            `你是${c.name}（${_charGenderHint || '性别未知'}），刚才聊天内容：${lastTexts.slice(0,200)}
+            `你是${c.name}（${_charGenderHint || '性别未知'}），性格：${c.personality||''}。对方刚说：${texts.join('\n').slice(-400)}
+你刚才已发送的聊天内容：${lastTexts.slice(-400)}
 你觉得现在适合给对方发一张照片吗？比如自拍、风景、食物、今天的穿搭等等。
-如果适合，返回：{"send":true,"desc":"一句话描述照片内容","prompt":"英文danbooru风格tag，masterpiece开头${_charGenderHint ? '，必须包含'+(_charGenderHint.includes('女')?'1girl':'1boy') : ''}"}
+如果适合，返回：{"send":true,"caption":"符合角色和上下文的一句自然聊天短句","desc":"照片画面描述，仅供生图","subject":"scene或character","prompt":"英文画面描述"}。caption必须是独立非空的口语对白，不带图片标记、动作描写或格式标签，不得复述desc/prompt或重复刚才已发送的对白；没有合适的新对白就send:false。用户明确要求仅图时也返回send:false，由原聊天回复满足请求。仅明确自拍或角色出镜时subject为character并加入对应性别与外貌tag；桌面、风景、食物、物件为scene，不加人物、脸部、皮肤或性别tag。角色性别提示仅适用于character。
 如果不适合，返回：{"send":false}`,
             400
           )
-          if(decision && decision.send && decision.prompt){
+          const caption=typeof decision?.caption==='string'?decision.caption.trim():''
+          const desc=typeof decision?.desc==='string'?decision.desc.trim():''
+          const prompt=typeof decision?.prompt==='string'?decision.prompt.trim():''
+          const validCaption=caption && /[\p{L}\p{N}]/u.test(caption) && !/[\r\n\[\]【】<>]/.test(caption) && !/^[（(].*[）)]$/.test(caption)
+            && caption!==desc && caption!==prompt
+            && !processedLines.some(x=>(x.text||'').trim()===caption)
+            && !getMsgs(targetCharId).filter(m=>m.from==='c').slice(-30).some(m=>(m.text||'').trim()===caption)
+          if(decision?.send===true && prompt && validCaption){
             const oldNeg = imgApi.negativePrompt
-            const imgUrl = await genImage(decision.prompt,{refs:[charRef(targetCharId)],strength:c.refStrength})
+            const photo=chatPhotoRequest(decision.desc||decision.prompt,targetCharId,decision)
+            const imgUrl = await genImage(photo.prompt,photo.opts)
             imgApi.negativePrompt = oldNeg
             if(imgUrl){
               const imgArr = getMsgs(targetCharId)
-              const caption = decision.desc || '看看这个'
-              imgArr.push({from:'c', text:'[图片] '+caption, time:ftime(now()), image:imgUrl})
+              const time=ftime(now())
+              imgArr.push({from:'c', text:caption, time}, {from:'c', text:'[图片] '+(desc||prompt), time, image:imgUrl})
               saveMsgs(targetCharId, imgArr)
               const imgs = store.get('generatedImages',[])
-              imgs.unshift({id:uid(), url:imgUrl, prompt:decision.prompt, time:new Date().toLocaleString(), scene:caption, charId:targetCharId, charName:c.name})
+              imgs.unshift({id:uid(), url:imgUrl, prompt:decision.prompt, time:new Date().toLocaleString(), scene:desc||prompt, charId:targetCharId, charName:c.name})
               store.set('generatedImages', imgs)
               window._chatForceBottom = true;
               if(document.getElementById('_msglist') && activeCharId === targetCharId) render('chat')
@@ -17701,7 +17693,8 @@ ${recentMsgs}
             const oldNeg=imgApi.negativePrompt
             if(promptResult.negative)imgApi.negativePrompt=promptResult.negative
             const useRef=!!(mb.querySelector('#_siref')&&mb.querySelector('#_siref').checked)
-            const url=await genImage(finalPrompt,{refs:[charRef(activeCharId),useRef?personaRef():''],strength:(C()||{}).refStrength||P().refStrength})
+            const photo=chatPhotoRequest(extraHint||promptResult['思路']||finalPrompt,activeCharId,{...promptResult,prompt:finalPrompt,includePersona:useRef&&promptResult.includePersona===true})
+            const url=await genImage(photo.prompt,photo.opts)
             imgApi.negativePrompt=oldNeg
 
             btn.textContent='开始生成';btn.style.opacity='1'
@@ -27206,6 +27199,7 @@ function showCharProfile(cid) {
 
 // 渲染单条群消息
 function renderGroupMsg(m,members,n,mode){
+  const gid=store.get('activeGroupId','')
   const isU=m.from==='u'
   const char=!isU?members.find(c=>c.id===m.from):null
   const row=ce('div')
@@ -27255,13 +27249,7 @@ function renderGroupMsg(m,members,n,mode){
 
         </div>`
     }else if(uTxt.startsWith('[图片]')){
-      const info=uTxt.replace('[图片]','').trim()
-      const imgSrc=m.image||''
-      uContent=`
-        <div style="border-radius:${uRadius};overflow:hidden;max-width:240px">
-          ${imgSrc?`<img src="${imgSrc}" style="width:100%;display:block;max-height:200px;object-fit:cover">`:`<div style="height:80px;background:${n?'rgba(255,255,255,.06)':'rgba(245,213,222,.2)'};display:flex;align-items:center;justify-content:center">${I.camera(n?'#b8a8c8':'var(--ink-l)',28)}</div>`}
-          ${info?`<div style="padding:8px 14px;font-size:12px;color:${uClr};line-height:1.7">${escHtml(info)}</div>`:''}
-        </div>`
+      uContent=chatPhotoHtml(m,uRadius)
     }else if(uTxt.startsWith('〔位置分享〕') || uTxt.startsWith('[位置]')){
       const _lm=uTxt.match(/(?:〔位置分享〕|[\[【]位置[\]】]\s*📍?\s*)(.+?)(?:[｜|\-–—]\s*)(.*)/)
       const _ln=_lm?_lm[1].trim():uTxt.replace(/(?:〔位置分享〕|[\[【]位置[\]】]\s*📍?\s*)/,'').trim()||'位置分享'
@@ -27375,20 +27363,9 @@ function renderGroupMsg(m,members,n,mode){
     }else if(msgText.startsWith('[图片]')){
      const info=msgText.replace('[图片]','').trim()
       const imgSrc=m.image||''
-      const imgId='_gimg_'+uid()
-      const loadingId='_gimgload_'+uid()
-      contentHtml=`
-        <div style="border-radius:12px;overflow:hidden;max-width:240px">
-          ${imgSrc
-            ?`<img id="${imgId}" src="${imgSrc}" style="width:100%;display:block;max-height:200px;object-fit:cover;cursor:pointer">`
-            :`<div id="${loadingId}" style="height:100px;background:${n?'rgba(255,255,255,.06)':'rgba(245,213,222,.2)'};display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px">
-              ${imgApi.key?`<div style="font-size:10px;color:${n?'#b8a8c8':'var(--ink-l)'}">图片生成中...</div><div style="width:30px;height:30px;border:2px solid ${n?'rgba(200,180,220,.3)':'rgba(232,160,180,.3)'};border-top-color:${n?'#c8a8d0':'var(--rose)'};border-radius:50%;animation:spin 1s linear infinite"></div>`:`${I.camera(n?'#b8a8c8':'var(--ink-l)',28)}`}
-            </div>`}
-          ${info?`<div style="padding:8px 14px;font-size:12px;color:${n?'#e7d8e8':'var(--ink)'};line-height:1.7">${escHtml(info)}</div>`:''}
-        </div>`
-      if(imgSrc) setTimeout(()=>{const el=$('#'+imgId);if(el)el.onclick=()=>{showModal('查看图片',(mb2,close2)=>{mb2.innerHTML=`<div style="text-align:center"><img src="${imgSrc}" style="width:100%;max-height:70vh;object-fit:contain;border-radius:12px"><div class="btn-sub" style="margin-top:12px" id="_closeimg">关闭</div></div>`;mb2.querySelector('#_closeimg').onclick=close2})}},50)
-      // 没有图片时自动触发补图（使用智能生图，完整读取人设）
-      if(!imgSrc && imgApi.key && m.from && m.from!=='u' && m.from!=='system'){
+      contentHtml=chatPhotoHtml(m)
+      // Generate from this message's scene, without another LLM request.
+      if(!imgSrc && !m.imageError && imgApi.key && m.from && m.from!=='u' && m.from!=='system'){
   const _m=m
   const _genKey='_genStarted_'+gid+'_'+m.from+'_'+(m.time||'')+'_'+msgText.slice(0,20)
   setTimeout(()=>{
@@ -27398,50 +27375,33 @@ function renderGroupMsg(m,members,n,mode){
           const desc=info||charObj?.name||'场景'
           ;(async()=>{
             try{
-              // 用智能生图函数，完整读取角色人设+对话上下文
-              const oldActiveChar=activeCharId
-              activeCharId=_m.from // 临时切到这个角色以读取其记忆
-              const promptResult=await genSmartImagePrompt(_m.from)
-              activeCharId=oldActiveChar // 切回来
-              
-              let finalPrompt='masterpiece, best quality, newest, 1boy, handsome, upper body'
-              if(promptResult&&promptResult.prompt&&promptResult.prompt.length>20){
-                finalPrompt=promptResult.prompt
-              }
-              
-              // 如果图片描述里有具体内容，追加到prompt
-              if(desc&&desc!==charObj?.name){
-                finalPrompt+=', '+desc.replace(/[\[\]{}#]/g,'')
-              }
-              
-              const oldNeg=imgApi.negativePrompt
-              if(promptResult&&promptResult.negative) imgApi.negativePrompt=promptResult.negative
-              const url=await genImage(finalPrompt,{refs:[charRef(charObj&&charObj.id)],strength:(charObj||{}).refStrength})
-              imgApi.negativePrompt=oldNeg
+              const photo=chatPhotoRequest(info,_m.from)
+              const finalPrompt=photo.prompt
+              const url=await genImage(finalPrompt,photo.opts)
               
               if(url){
-                const gid=store.get('activeGroupId','')
                 const latestArr=getGroupMsgs(gid)
                 let filled=false
                 for(let i=latestArr.length-1;i>=0;i--){
-                  if(latestArr[i].from===_m.from && (latestArr[i].text||'').includes('[图片]') && !latestArr[i].image){
+                  if(latestArr[i].from===_m.from && latestArr[i].text===_m.text && latestArr[i].time===_m.time && !latestArr[i].image){
                     latestArr[i].image=url;filled=true;break
                   }
                 }
                 if(filled){
                   saveGroupMsgs(gid,latestArr)
                   const imgs=store.get('generatedImages',[])
-                  imgs.unshift({id:uid(),url,prompt:finalPrompt,time:new Date().toLocaleString(),scene:promptResult?.['思路']||desc,charId:_m.from,charName:charObj?.name||'?'})
+                  imgs.unshift({id:uid(),url,prompt:finalPrompt,time:new Date().toLocaleString(),scene:desc,charId:_m.from,charName:charObj?.name||'?'})
                   store.set('generatedImages',imgs)
                   if(store.get('activeGroupId','')===gid) render('groupchat')
                 }
               }else{
-                const el=$('#'+loadingId)
-                if(el) el.innerHTML=I.camera(n?'#b8a8c8':'var(--ink-l)',28)
+                const latestArr=getGroupMsgs(gid)
+                const failed=latestArr.find(x=>x.from===_m.from&&x.text===_m.text&&x.time===_m.time&&!x.image)
+                if(failed){failed.imageError=true;saveGroupMsgs(gid,latestArr)}
+                if(store.get('activeGroupId','')===gid)render('groupchat')
               }
             }catch(e){
-              const el=$('#'+loadingId)
-              if(el) el.innerHTML=I.camera(n?'#b8a8c8':'var(--ink-l)',28)
+              console.log('群聊补图失败:',e)
             }
           })()
         },100)
@@ -37577,7 +37537,7 @@ ${lastContent?'【最后一条消息】'+lastFrom+'说的："'+lastContent+'"（
 【主动发消息行为准则】：
 1. 必须根据你们刚才的聊天记录自然延伸！如果在吵架就延续吵架的情绪，如果是聊到一半的事情要继续追问或接梗，如果刚才对方去忙了就询问忙完没有——绝不能当成第一次打招呼！
 2. 像发微信一样自然随意，1-2句口语即可，但每句话必须说完整（至少10个字），不要只蹦两三个字就结束
-3. 只输出你要发送的那句话，不要带任何括号、动作描写或前缀。
+3. 只输出你要发送的自然聊天文字，不要带任何括号、动作描写或前缀。当前后台主动消息仅支持文字，禁止输出[图片]、照片画面描述或承诺发送照片。
 
 距离上次聊天过了${_gapText}，你拿起手机，主动给对方发一条微信。
 
@@ -37599,7 +37559,7 @@ ${lastContent?'【最后一条消息】'+lastFrom+'说的："'+lastContent+'"（
       
       // 写入消息（标记为未读，并注入主动搭话的记忆阻断）
       const arr=getMsgs(c.id)
-      const _bgText=_stripSelfPrefix(reply,c)
+      const _bgText=_stripSelfPrefix(reply,c).split(/\r?\n/).filter(line=>!line.includes('[图片]')).join('\n').trim()
       if(!_bgText||arr.filter(m=>m.from==='c').slice(-30).some(m=>m.text===_bgText))return
       arr.push({
         from:'c',
