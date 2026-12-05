@@ -6630,6 +6630,40 @@ function showModal(title,buildFn){
   mask.onclick=e=>{if(e.target===mask)mask.remove()}
   buildFn(box.querySelector('#_mbody'),()=>mask.remove())
 }
+function _renderUnassignedWorldBookGroup(items,selectedIds,renderItem,surface){
+  if(!items.length)return ''
+  const isMenu=surface==='menu'
+  const gid=isMenu?'_mw_unassigned':'_wb_unassigned'
+  const headerClass=isMenu?'_mwg':'_wbgrp_b'
+  const arrowClass=isMenu?'_mwga':'_wbga'
+  const bodyClass=isMenu?'_mwgb':'_wbgb'
+  const selectedCount=items.filter(item=>selectedIds.includes(item.id)).length
+  const headerStyle=isMenu
+    ?'display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:8px;background:rgba(138,154,110,.08);border:1px solid rgba(138,154,110,.1);cursor:pointer;margin-bottom:2px'
+    :'display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;background:rgba(232,160,180,.08);border:1px solid rgba(232,160,180,.1);cursor:pointer;margin-bottom:2px'
+  const bodyStyle=isMenu?'display:none':'display:none;padding-left:6px;border-left:2px solid rgba(232,160,180,.12);margin-left:10px'
+  const titleStyle=isMenu?'flex:1;font-size:11px;font-weight:500;color:var(--green)':'flex:1;font-size:13px;font-weight:500;color:var(--rose-d)'
+  const countStyle=isMenu?'font-size:9px;color:var(--ink-l)':'font-size:10px;color:var(--ink-l)'
+  return `<div style="margin-bottom:6px"><div class="${headerClass}" data-gid="${gid}" style="${headerStyle}"><span class="${arrowClass}" data-gid="${gid}" style="font-size:9px;color:${isMenu?'var(--green)':'var(--rose-d)'};transition:transform .2s;display:inline-block">▶</span><span style="${titleStyle}">独立世界书（未分组）</span><span data-wb-count data-suffix="${isMenu?'':' 已选'}" data-gid="${gid}" style="${countStyle}">${selectedCount}/${items.length}${isMenu?'':' 已选'}</span></div><div class="${bodyClass}" data-gid="${gid}" style="${bodyStyle}">${items.map(renderItem).join('')}</div></div>`
+}
+function _syncWorldBookBindingSelection(container,character,checkboxSelector,bodySelector,save){
+  character.worldBookIds=[...container.querySelectorAll(`${checkboxSelector}:checked`)].map(input=>input.value)
+  const summary=container.querySelector('[data-worldbook-selected-count]')
+  if(summary)summary.textContent=`已挂载 ${character.worldBookIds.length} 条`
+  container.querySelectorAll('[data-wb-count]').forEach(count=>{
+    const body=container.querySelector(`${bodySelector}[data-gid="${count.dataset.gid}"]`)
+    if(body)count.textContent=`${body.querySelectorAll(`${checkboxSelector}:checked`).length}/${body.querySelectorAll(checkboxSelector).length}${count.dataset.suffix||''}`
+  })
+  if(save)save()
+}
+function _toggleWorldBookGroup(container,gid,bodySelector,arrowSelector){
+  const body=container.querySelector(`${bodySelector}[data-gid="${gid}"]`)
+  const arrow=container.querySelector(`${arrowSelector}[data-gid="${gid}"]`)
+  if(!body)return
+  const open=body.style.display==='none'
+  body.style.display=open?'block':'none'
+  if(arrow)arrow.style.transform=open?'rotate(90deg)':''
+}
 function roomBtn(icon,label,fn){
   const n=isN()
   const _ci=store.get('customAppIcons',{})
@@ -13654,7 +13688,7 @@ if (txtCharBtn) {
             <span id="_mm_world_ar" style="font-size:10px;color:var(--rose-d);transition:transform .2s;display:inline-block">▶</span>
             <div style="flex:1">
               <div style="font-size:13px;color:var(--ink)">挂载世界书</div>
-              <div style="font-size:10px;color:var(--ink-l);margin-top:2px">已挂载 ${(c.worldBookIds||[]).length} 条</div>
+              <div data-worldbook-selected-count style="font-size:10px;color:var(--ink-l);margin-top:2px">已挂载 ${(c.worldBookIds||[]).length} 条</div>
             </div>
             ${I.book('var(--ink-l)',16)}
           </div>
@@ -13671,10 +13705,10 @@ if (txtCharBtn) {
               for(const [cid,items] of grp){
                 const cn=charList.find(x=>x.id===cid)?.name||'未知角色'
                 const ckC=items.filter(w=>(c.worldBookIds||[]).includes(w.id)).length
-                h+='<div style="margin-bottom:6px"><div class="_mwg" data-gid="'+cid+'" style="display:flex;align-items:center;gap:6px;padding:8px 10px;border-radius:10px;background:rgba(232,160,180,.06);cursor:pointer;margin-bottom:2px"><span class="_mwga" data-gid="'+cid+'" style="font-size:9px;color:var(--rose-d);transition:transform .2s;display:inline-block">▶</span><span style="flex:1;font-size:12px;font-weight:500;color:var(--rose-d)">'+escHtml(cn)+'</span><span style="font-size:10px;color:var(--ink-l)">'+ckC+'/'+items.length+'</span></div><div class="_mwgb" data-gid="'+cid+'" style="display:none;padding:4px 0 4px 8px;border-left:2px solid rgba(232,160,180,.08);margin-left:8px">'+items.map(w=>itm(w)).join('')+'</div></div>'
+                 h+='<div style="margin-bottom:6px"><div class="_mwg" data-gid="'+cid+'" style="display:flex;align-items:center;gap:6px;padding:8px 10px;border-radius:10px;background:rgba(232,160,180,.06);cursor:pointer;margin-bottom:2px"><span class="_mwga" data-gid="'+cid+'" style="font-size:9px;color:var(--rose-d);transition:transform .2s;display:inline-block">▶</span><span style="flex:1;font-size:12px;font-weight:500;color:var(--rose-d)">'+escHtml(cn)+'</span><span data-wb-count data-gid="'+cid+'" style="font-size:10px;color:var(--ink-l)">'+ckC+'/'+items.length+'</span></div><div class="_mwgb" data-gid="'+cid+'" style="display:none;padding:4px 0 4px 8px;border-left:2px solid rgba(232,160,180,.08);margin-left:8px">'+items.map(w=>itm(w)).join('')+'</div></div>'
               }
-              for(const [iid,iws] of impG){const iname=iws[0]?.importName||'导入的世界书';const ick=iws.filter(w=>(c.worldBookIds||[]).includes(w.id)).length;const igid='_sig_'+iid;h+=`<div style="margin-bottom:4px"><div class="_mwg" data-gid="${igid}" style="display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:8px;background:rgba(138,154,110,.08);border:1px solid rgba(138,154,110,.1);cursor:pointer;margin-bottom:2px"><span class="_mwga" data-gid="${igid}" style="font-size:8px;color:var(--green);display:inline-block;transition:transform .2s">▶</span><span style="flex:1;font-size:11px;font-weight:500;color:var(--green)">${escHtml(iname)}</span><span style="font-size:9px;color:var(--ink-l)">${ick}/${iws.length}</span></div><div class="_mwgb" data-gid="${igid}" style="display:none">${iws.map(w=>itm(w)).join('')}</div></div>`}
-              noG.forEach(w=>{h+=itm(w)})
+               for(const [iid,iws] of impG){const iname=iws[0]?.importName||'导入的世界书';const ick=iws.filter(w=>(c.worldBookIds||[]).includes(w.id)).length;const igid='_sig_'+iid;h+=`<div style="margin-bottom:4px"><div class="_mwg" data-gid="${igid}" style="display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:8px;background:rgba(138,154,110,.08);border:1px solid rgba(138,154,110,.1);cursor:pointer;margin-bottom:2px"><span class="_mwga" data-gid="${igid}" style="font-size:8px;color:var(--green);display:inline-block;transition:transform .2s">▶</span><span style="flex:1;font-size:11px;font-weight:500;color:var(--green)">${escHtml(iname)}</span><span data-wb-count data-gid="${igid}" style="font-size:9px;color:var(--ink-l)">${ick}/${iws.length}</span></div><div class="_mwgb" data-gid="${igid}" style="display:none">${iws.map(w=>itm(w)).join('')}</div></div>`}
+               h+=_renderUnassignedWorldBookGroup(noG,c.worldBookIds||[],itm,'menu')
 
               return h
             })()}
@@ -14010,20 +14044,12 @@ if (txtCharBtn) {
       }
       // 世界书：子分组展开/收起
       mb.querySelectorAll('._mwg').forEach(el=>{
-        el.onclick=()=>{
-          const gid=el.dataset.gid
-          const bd=mb.querySelector(`._mwgb[data-gid="${gid}"]`)
-          const ar=mb.querySelector(`._mwga[data-gid="${gid}"]`)
-          if(!bd)return;const op=bd.style.display==='none'
-          bd.style.display=op?'block':'none'
-          if(ar)ar.style.transform=op?'rotate(90deg)':''
-        }
+        el.onclick=()=>_toggleWorldBookGroup(mb,el.dataset.gid,'._mwgb','._mwga')
       })
       // 世界书：勾选自动保存
       mb.querySelectorAll('._mwck').forEach(el=>{
         el.onchange=()=>{
-          c.worldBookIds=[...mb.querySelectorAll('._mwck:checked')].map(i=>i.value)
-          saveCharList()
+          _syncWorldBookBindingSelection(mb,c,'._mwck','._mwgb',saveCharList)
         }
       })
       // 预设：展开/收起
@@ -14571,7 +14597,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
           <div class="_wbgrp_b" data-gid="${gid}" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;background:rgba(232,160,180,.08);border:1px solid rgba(232,160,180,.1);cursor:pointer;margin-bottom:2px">
             <span class="_wbga" data-gid="${gid}" style="font-size:10px;color:var(--rose-d);transition:transform .2s;display:inline-block">▶</span>
             <span style="flex:1;font-size:13px;font-weight:500;color:var(--rose-d)">${escHtml(cn)}</span>
-            <span style="font-size:10px;color:var(--ink-l)">${ckCnt}/${items.length} 已选</span>
+            <span data-wb-count data-gid="${gid}" data-suffix=" 已选" style="font-size:10px;color:var(--ink-l)">${ckCnt}/${items.length} 已选</span>
           </div>
           <div class="_wbgb" data-gid="${gid}" style="display:none;padding-left:6px;border-left:2px solid rgba(232,160,180,.12);margin-left:10px">
             ${items.map(w=>_wbItem(w)).join('')}
@@ -14586,29 +14612,21 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
           <div class="_wbgrp_b" data-gid="${gid}" style="display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;background:rgba(138,154,110,.08);border:1px solid rgba(138,154,110,.1);cursor:pointer;margin-bottom:2px">
             <span class="_wbga" data-gid="${gid}" style="font-size:10px;color:var(--green);transition:transform .2s;display:inline-block">▶</span>
             <span style="flex:1;font-size:13px;font-weight:500;color:var(--green)">📖 ${escHtml(impName)}</span>
-            <span style="font-size:10px;color:var(--ink-l)">${ckCnt}/${items.length} 已选</span>
+            <span data-wb-count data-gid="${gid}" data-suffix=" 已选" style="font-size:10px;color:var(--ink-l)">${ckCnt}/${items.length} 已选</span>
           </div>
           <div class="_wbgb" data-gid="${gid}" style="display:none;padding-left:6px;border-left:2px solid rgba(138,154,110,.12);margin-left:10px">
             ${items.map(w=>_wbItem(w)).join('')}
           </div>
         </div>`
       }
-      _wbNo.forEach(w=>{html+=_wbItem(w)})
+      html+=_renderUnassignedWorldBookGroup(_wbNo,c.worldBookIds||[],_wbItem,'modal')
       html+=`<div class="btn-main" id="_wbok" style="margin-top:12px">完成</div>`
       mb.innerHTML=html
       mb.querySelectorAll('._wbgrp_b').forEach(el=>{
-        el.onclick=()=>{
-          const gid=el.dataset.gid
-          const bd=mb.querySelector(`._wbgb[data-gid="${gid}"]`)
-          const ar=mb.querySelector(`._wbga[data-gid="${gid}"]`)
-          if(!bd)return;const op=bd.style.display==='none'
-          bd.style.display=op?'block':'none'
-          if(ar)ar.style.transform=op?'rotate(90deg)':''
-        }
+        el.onclick=()=>_toggleWorldBookGroup(mb,el.dataset.gid,'._wbgb','._wbga')
       })
       mb.querySelector('#_wbok').onclick=()=>{
-        c.worldBookIds=[...mb.querySelectorAll('._wbck:checked')].map(i=>i.value)
-        saveCharList();close()
+        _syncWorldBookBindingSelection(mb,c,'._wbck','._wbgb',saveCharList);close()
       }
     })
   }
