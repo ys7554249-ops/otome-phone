@@ -3482,28 +3482,67 @@ function searchMemoryByKeyword(charId, query, topK){
     .map(x => x.evt)
 }
 // ===== 向量化记忆引擎 =====
-function _embeddingSpace(){
-  const base=(embApi.baseUrl||'').trim().replace(/\/+$/,'')||'https://api.openai.com/v1'
-  return JSON.stringify([base.endsWith('/v1')?base:base+'/v1',embApi.model||'text-embedding-3-small'])
+function embeddingBaseUrl(value){
+  const base=(value||'').trim().replace(/\/+$/,'')||'https://api.openai.com/v1'
+  if(!/^https?:\/\/[^/?#@]+(?:\/[^?#]*)?$/i.test(base))throw new Error('invalid endpoint')
+  return /^https?:\/\/[^/]+$/i.test(base)?base+'/v1':base.replace(/\/embeddings$/i,'')
 }
-async function getEmbedding(text, signal){
+function _embeddingSpace(){
+  let base
+  try{base=embeddingBaseUrl(embApi.baseUrl)}catch{base='invalid:'+String(embApi.baseUrl||'')}
+  return JSON.stringify([base,embApi.model||'text-embedding-3-small'])
+}
+async function getEmbedding(text, signal, options={}){
   if(!embApi.key||!text) return null
-  const base=(embApi.baseUrl||'').trim().replace(/\/+$/,'')||'https://api.openai.com/v1'
-  const url=base.endsWith('/v1')?base+'/embeddings':base+'/v1/embeddings'
   const model=embApi.model||'text-embedding-3-small'
+  const controller=new AbortController()
+  let timer,timedOut=false,status
+  const abort=()=>controller.abort()
+  const fail=(category,reason,fatal=false)=>{
+    options.onError?.({category,status,reason,fatal})
+    return null
+  }
   try{
+    let url
+    try{url=embeddingBaseUrl(embApi.baseUrl)+'/embeddings'}catch{return fail('配置','API 地址格式无效，请填写 HTTP(S) 基础地址或完整 embeddings 地址',true)}
+    if(signal?.aborted)return fail('取消','请求已取消')
+    signal?.addEventListener('abort',abort,{once:true})
+    timer=setTimeout(()=>{timedOut=true;controller.abort()},options.timeoutMs??4000)
     const r=await fetch(url,{
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+embApi.key},
-      signal:signal&&AbortSignal.any?AbortSignal.any([signal,AbortSignal.timeout(4000)]):AbortSignal.timeout(4000),
-      body:JSON.stringify({model,input:boundedMemoryText(text)})
+      signal:controller.signal,
+      body:JSON.stringify({model,input:boundedMemoryText(text),encoding_format:'float'})
     })
-    const j=await r.json()
-    if(!r.ok||j.error) return null
-    _recordModelUsage(j.usage,model,'embedding')
-    const vector=j.data?.[0]?.embedding
-    return Array.isArray(vector)&&vector.length&&vector.every(Number.isFinite)&&vector.some(n=>n!==0)?vector:null
-  }catch(e){console.error('[emb]',e);return null}
+    status=r.status
+    let j
+    try{j=await r.json()}catch{
+      if(controller.signal.aborted)throw new Error('aborted')
+      if(r.ok)return fail('响应格式','服务商返回无效 JSON，请检查 API 地址')
+    }
+    if(!r.ok||j?.error){
+      // Classify provider text locally; never echo response bodies, keys or input.
+      const detail=JSON.stringify(j?.error||'')
+      if(status===401)return fail('认证','密钥无效或已过期，请检查 Embedding 密钥',true)
+      if(status===403)return fail('权限','当前密钥无权访问此接口或模型',true)
+      if(status===404)return fail('配置','接口或模型不存在，请检查地址和模型名称',true)
+      if(/model[_ -]?(?:not[_ -]?found|not[_ -]?supported)|(?:unsupported|unknown|invalid).*model|model.*(?:not.*(?:support|exist|found)|unsupported)|不支持.*模型|模型.*(?:不存在|不支持)/i.test(detail))return fail('模型','所选模型不存在或不支持 Embedding',true)
+      if(status===429)return fail('限流或额度','服务商限制请求或额度不足，请检查配额',true)
+      return fail('服务商',status>=500?'服务商暂时异常，请稍后手动重建':'请求被拒绝，请检查模型和输入配置')
+    }
+    _recordModelUsage(j?.usage,model,'embedding')
+    if(!Array.isArray(j?.data)||!j.data.length)return fail('响应格式','响应缺少有效的 data 数组')
+    const vector=j?.data?.[0]?.embedding
+    if(vector==null)return fail('响应格式','响应缺少 embedding 字段')
+    if(typeof vector==='string')return fail('响应格式','embedding 为字符串编码，需返回 float 数组')
+    if(!Array.isArray(vector))return fail('响应格式','embedding 类型无效，需返回数组')
+    if(!vector.length)return fail('响应格式','embedding 为空数组')
+    if(!vector.every(Number.isFinite))return fail('响应格式','embedding 含非数值或非有限数值')
+    if(!vector.some(n=>n!==0))return fail('响应格式','embedding 为全零数组')
+    return vector
+  }catch(e){
+    return timedOut?fail('超时','请求超过 '+((options.timeoutMs??4000)/1000)+' 秒'):signal?.aborted?fail('取消','请求已取消'):fail('网络','网络或跨域请求失败，请检查连接与服务商 CORS 配置')
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort)}
 }
 
 async function boundedMemorySearch(task){
@@ -3536,12 +3575,12 @@ async function storeMemoryVec(charId,text,source,options={}){
     if((await dataDB.get(key)||[]).some(matches)) return 'ready'
     if((await dataDB.get(key+'::failures')||[]).some(v=>v.text===text&&v.space===space&&v.time>=started))return 'failed'
     const claimKey=key+'::claim', token=uid()+Math.random(), failedKey=key+'::failures'
-    const claim=await _updateVectorData(claimKey,old=>old?.until>Date.now()?old:{token,until:Date.now()+30000})
+    const claim=await _updateVectorData(claimKey,old=>old?.until>Date.now()?old:{token,until:Date.now()+(options.timeoutMs??4000)+30000})
     if(claim.token!==token) return 'busy'
     try{
       if(!current()) return 'cancelled'
       if((await dataDB.get(key)||[]).some(matches)) return 'ready'
-      const emb=await getEmbedding(text,options.signal)
+      const emb=await getEmbedding(text,options.signal,options)
       if(!current()) return 'cancelled'
       if(!emb){
         await _updateVectorData(failedKey,old=>[...(old||[]).filter(v=>v.text!==text||v.space!==space),{text,source,space,time:Date.now()}].slice(-500))
@@ -3563,7 +3602,7 @@ async function storeMemoryVec(charId,text,source,options={}){
   const write=(_vecWrites.get(key)||Promise.resolve()).catch(()=>{}).then(()=>
     typeof navigator!=='undefined'&&navigator.locks?navigator.locks.request(key,run):run())
   _vecWrites.set(key,write)
-  try{return await write}catch(e){console.error('[vec store]',e);return 'failed'}
+  try{return await write}catch(e){options.onError?.({category:'本地存储',reason:'索引读取或写入失败，请检查浏览器存储空间',fatal:true});return 'failed'}
   finally{if(_vecWrites.get(key)===write)_vecWrites.delete(key)}
 }
 
@@ -3579,7 +3618,7 @@ async function vectorIndexStatus(scope){
   return {total:events.length,ready:events.length-pending.length,pending,failed,legacy:arr.filter(v=>!v.space).length}
 }
 
-async function rebuildMemoryVectors(scope,{signal,onProgress=()=>{}}={}){
+async function rebuildMemoryVectors(scope,{signal,onProgress=()=>{},onError=()=>{}}={}){
   if(_vecJobs.has(scope.key)||!scope.valid()||!embApi.key)return 'busy'
   const space=_embeddingSpace()
   _vecJobs.set(scope.key,true)
@@ -3589,10 +3628,12 @@ async function rebuildMemoryVectors(scope,{signal,onProgress=()=>{}}={}){
     onProgress(done,status.pending.length,failed)
     for(const event of status.pending){
       if(signal?.aborted||!scope.valid()||space!==_embeddingSpace())return 'cancelled'
-      const result=await storeMemoryVec(scope.charId,event.text,event.source,{scope,signal})
+      let failure
+      const result=await storeMemoryVec(scope.charId,event.text,event.source,{scope,signal,timeoutMs:30000,onError:error=>{failure=error;onError(error)}})
       if(result==='cancelled'||result==='busy')return result
       if(result!=='ready')failed++
       onProgress(++done,status.pending.length,failed)
+      if(failure?.fatal)return 'failed'
     }
     return failed?'failed':'complete'
   }finally{_vecJobs.delete(scope.key)}
@@ -3620,14 +3661,20 @@ function mountVectorIndexPanel(root,charId){
       const confirmed=await new Promise(resolve=>showNiceConfirm(`为当前角色与开场白重建 ${state.pending.length} 条事件索引？最多 ${state.pending.length} 次 embedding 调用，每次最多 6000 UTF-8 字节，按服务商 Token 价格收费。成功项保留，取消无法退还已发出请求的费用。`,()=>resolve(true),()=>resolve(false)))
       if(!confirmed||!scope.valid()||confirmedSpace!==_embeddingSpace())return
       controller=new AbortController();cancel.disabled=false
-      const result=await rebuildMemoryVectors(scope,{signal:controller.signal,onProgress:(done,total,failed)=>{
+      let lastFailure,attempted=0,failures=0
+      const result=await rebuildMemoryVectors(scope,{signal:controller.signal,onError:error=>{lastFailure=error},onProgress:(done,total,failed)=>{
+        attempted=done;failures=failed
         status.textContent=`重建进度 ${done}/${total}；失败 ${failed}`
       }})
       controller=null;cancel.disabled=true
       await refresh()
-      status.textContent+=`；${({complete:'已完成',failed:'部分失败，成功索引已保留',cancelled:'已取消',busy:'其他页面正在处理，请稍后刷新'})[result]}`
-    }catch(error){status.textContent='索引读取或写入失败，已有索引保留：'+error.message}
-    finally{controller=null;cancel.disabled=true;button.disabled=!scope.valid()||!embApi.key}
+      status.textContent+=`；${({complete:'已完成',failed:attempted===failures?'本次已尝试项全部失败':'部分失败，成功索引已保留',cancelled:'已取消',busy:'其他页面正在处理，请稍后刷新'})[result]}`
+      if(lastFailure&&result==='failed')status.textContent+=`；${lastFailure.category}${lastFailure.status?'（HTTP '+lastFailure.status+'）':''}：${lastFailure.reason}${lastFailure.fatal?'；已停止后续请求，剩余项未尝试':''}`
+    }catch(error){status.textContent='索引读取或写入失败，已有索引保留，请重新打开面板'}
+    finally{
+      controller=null;cancel.disabled=true
+      try{const state=await vectorIndexStatus(scope);button.disabled=!scope.valid()||!embApi.key||!state.pending.length}catch{button.disabled=true}
+    }
   }
   refresh().catch(()=>{status.textContent='索引读取失败，请重新打开面板'})
 }
@@ -5457,14 +5504,18 @@ ${store.get('autoImageEnabled',false)
   return s + (st ? '\n\n' + st : '') + (stableOnly ? '' : liveCtx())
 }
 
-async function fetchModels(apiObj,{throwOnError=false}={}){
+async function fetchModels(apiObj,{throwOnError=false,embedding=false}={}){
   if(!apiObj||!apiObj.key)return[]
   try{
     let base = (apiObj.baseUrl||'').trim().replace(/\/+$/, '')
     let url = ''
     let headers = {}
 
-    if(apiObj.provider==='claude'){
+    if(embedding){
+      try{base=embeddingBaseUrl(apiObj.baseUrl)}catch{throw new Error('API 地址格式无效，请检查基础地址。')}
+      url=base+'/models'
+      headers={'Authorization':'Bearer '+apiObj.key}
+    }else if(apiObj.provider==='claude'){
       if(!base) base = 'https://api.anthropic.com'
       url = base.endsWith('/v1') ? (base + '/models') : (base + '/v1/models')
       headers = {'x-api-key': apiObj.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true'}
@@ -5476,7 +5527,7 @@ async function fetchModels(apiObj,{throwOnError=false}={}){
 
     let r
     try{r=await fetch(url, { headers })}catch(e){throw new Error('网络或跨域请求失败，请检查地址、网络及服务商 CORS 配置。')}
-    if(!r.ok && url.includes('/v1/models') && url!==base+'/models'){
+    if(!embedding && !r.ok && url.includes('/v1/models') && url!==base+'/models'){
       r = await fetch(base + '/models', { headers }).catch(() => r)
     }
     if(!r.ok) throw new Error('模型列表请求失败（HTTP '+r.status+'），请检查地址、密钥和服务商权限。')
@@ -23619,7 +23670,7 @@ pages.settings=()=>{
     if(!key){output.textContent='请填写 Embedding API Key；也可手动输入模型 ID。';return}
     button.disabled=true;output.textContent='正在拉取模型...'
     try{
-      const models=await fetchModels({provider:'openai',baseUrl:$('#_emb_base').value.trim(),key},{throwOnError:true})
+      const models=await fetchModels({provider:'openai',baseUrl:$('#_emb_base').value.trim(),key},{throwOnError:true,embedding:true})
       if(!models.length){output.textContent='未获取到模型，请确认服务商支持模型列表；也可手动输入模型 ID。';return}
       output.textContent='请选择支持 Embedding 的模型，选择后请保存配置；也可手动输入模型 ID。'
       const select=ce('select','inp'),placeholder=ce('option')

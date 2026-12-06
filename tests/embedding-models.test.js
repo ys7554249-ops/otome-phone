@@ -24,7 +24,7 @@ function harness(reply = { data: [{ id: 'embed-b' }, { id: 'embed-a' }] }) {
     },
   };
   vm.createContext(context);
-  vm.runInContext(section('async function fetchModels(', 'const _avCache=') +
+  vm.runInContext(section('function embeddingBaseUrl(', 'function _embeddingSpace(') + section('async function fetchModels(', 'const _avCache=') +
     section("  if($('#_emb_fetch'))", "  if($('#_mem_fetch'))"), context);
   nodes.get('#_emb_base').value = ' https://mock.invalid/v1/// ';
   nodes.get('#_emb_key').value = ' mock-key ';
@@ -63,6 +63,9 @@ test('model fetch normalizes default, root, v1 and trailing slash paths', async 
     ['https://mock.invalid/', 'https://mock.invalid/v1/models'],
     ['https://mock.invalid/v1', 'https://mock.invalid/v1/models'],
     [' https://mock.invalid/prefix/v1/// ', 'https://mock.invalid/prefix/v1/models'],
+    ['https://mock.invalid/v2', 'https://mock.invalid/v2/models'],
+    ['https://mock.invalid/custom/base', 'https://mock.invalid/custom/base/models'],
+    ['https://mock.invalid/custom/embeddings/', 'https://mock.invalid/custom/models'],
   ]) {
     const h = harness(); h.node('base').value = base;
     await h.node('fetch').onclick();
@@ -109,14 +112,14 @@ test('missing key, empty list, HTTP, network and malformed response show actiona
   assert.match(h.node('models').textContent, /JSON/);
 });
 
-test('custom base fallback and existing callers retain their contract', async () => {
+test('custom embedding bases make one deterministic request and existing callers retain their contract', async () => {
   const h = harness(); h.node('base').value = 'https://mock.invalid/custom/';
   h.context.fetch = async url => {
     h.requests.push(url);
     return url.endsWith('/v1/models') ? { ok: false, status: 404 } : { ok: true, json: async () => ['custom'] };
   };
   await h.node('fetch').onclick();
-  assert.deepEqual(h.requests, ['https://mock.invalid/custom/v1/models', 'https://mock.invalid/custom/models']);
+  assert.deepEqual(h.requests, ['https://mock.invalid/custom/models']);
   h.context.fetch = async () => { throw new Error('offline'); };
   assert.equal((await h.context.fetchModels({ key: 'mock' })).length, 0);
 });
@@ -124,11 +127,17 @@ test('custom base fallback and existing callers retain their contract', async ()
 test('embedding requests normalize legacy saved slash paths consistently with model listing', async () => {
   const h = harness();
   h.context.AbortSignal = AbortSignal;
+  h.context.AbortController = AbortController;
+  h.context.setTimeout = setTimeout;
+  h.context.clearTimeout = clearTimeout;
   h.context._recordModelUsage = () => {};
   vm.runInContext(section('function boundedMemoryText(', '// 智能清洗记忆片段'), h.context);
   vm.runInContext(section('async function getEmbedding(', '// 向量库也按'), h.context);
   for (const [base, expected] of [[' https://mock.invalid/v1/// ', 'https://mock.invalid/v1/embeddings'],
-    [' ', 'https://api.openai.com/v1/embeddings'], ['https://mock.invalid/', 'https://mock.invalid/v1/embeddings']]) {
+    [' ', 'https://api.openai.com/v1/embeddings'], ['https://mock.invalid/', 'https://mock.invalid/v1/embeddings'],
+    ['https://mock.invalid/v2','https://mock.invalid/v2/embeddings'],
+    ['https://mock.invalid/custom/base','https://mock.invalid/custom/base/embeddings'],
+    ['https://mock.invalid/custom/embeddings/','https://mock.invalid/custom/embeddings']]) {
     h.context.embApi.baseUrl = base;
     h.context.fetch = async (url, options) => {
       assert.equal(url, expected);

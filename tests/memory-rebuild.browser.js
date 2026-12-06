@@ -5,31 +5,38 @@ const { chromium } = require('/usr/local/lib/node_modules/playwright');
   const browser = await chromium.launch({headless:true});
   try {
     const context = await browser.newContext({serviceWorkers:'block'});
-    let calls=0, release, delayed=false, onEmbedding;
+    let calls=0, release, delayed=false, onEmbedding, failureStatus=0, slow=false, encoded=false;
+    const vector=Array.from({length:1024},(_,i)=>i===0?0.25:-0.001);
     await context.route('**/*',async route=>{
       const url=route.request().url();
       if(url==='https://memory.invalid/v1/models')return route.fulfill({json:{data:[{id:'mock-embedding-model'}]}});
       if(url==='https://memory.invalid/v1/embeddings'){
         calls++;
+        if(failureStatus)return route.fulfill({status:failureStatus,json:{error:{message:'SECRET_KEY private input'}}});
+        if(slow)await new Promise(resolve=>setTimeout(resolve,4200));
         if(delayed)await new Promise(resolve=>{release=resolve;onEmbedding?.();});
-        return route.fulfill({json:{data:[{embedding:[1,0]}]}}).catch(()=>{});
+        const request=route.request().postDataJSON();
+        return route.fulfill({json:{object:'list',model:'bge-m3',data:[{object:'embedding',index:0,embedding:encoded||request.encoding_format!=='float'?'mock-encoded-vector':vector}],usage:{prompt_tokens:12,total_tokens:12}}}).catch(()=>{});
       }
       if(url.startsWith('http://127.0.0.1:8000/'))return route.continue();
       return route.abort();
     });
     const page=await context.newPage();
-    await page.goto('http://127.0.0.1:8000/');
+    const response=await page.goto('http://127.0.0.1:8000/');
+    assert.equal(await response.text(),require('node:fs').readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8'));
     await page.locator('#_homeslider').waitFor();
     await page.evaluate(async()=>{
-      embApi={key:'',baseUrl:'https://memory.invalid/v1',model:'mock'};
+      embApi={key:'',baseUrl:'https://memory.invalid/v1',model:'bge-m3'};
       getCharMemory(C().id).keyEvents=[];
       addMemoryEvent(C().id,'Historical appointment with a tail fact','chat');
       await dataDB.set(store._realKey('globalMemory'),globalMemory);
       embApi.key='mock';
-      const root=document.createElement('div');root.id='test-index';root.style.cssText='position:absolute;inset:0;background:white;padding:20px';app.replaceChildren(root);
-      mountVectorIndexPanel(root,C().id);
     });
-    const root=page.locator('#test-index');
+    await page.locator('#_app_msg').click();
+    await page.locator('._msgenter').first().click();
+    await page.locator('#_chatmenu').click();
+    await page.locator('#_mm_memory').click();
+    const root=page.locator('#_vectorindex');
     await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('待重建 1'));
     await root.locator('[data-rebuild]').click();
     await page.locator('#_nc_cancel').click();
@@ -42,15 +49,76 @@ const { chromium } = require('/usr/local/lib/node_modules/playwright');
     await root.locator('[data-cancel]').click();
     await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('已取消'));
     if(release)release();
-    delayed=false;
+    delayed=false;slow=true;
+    const beforeSingle=calls;
     await page.waitForFunction(()=>!document.querySelector('[data-rebuild]').disabled);
     await root.locator('[data-rebuild]').click();
     await page.locator('#_nc_ok').click();
     await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('已完成'));
+    slow=false;
+    assert.equal(calls-beforeSingle,1);
+    assert.equal(await page.evaluate(async()=>(await dataDB.get(_vecKey(C().id))).filter(v=>v.space===_embeddingSpace()&&v.emb.length===1024).length),1);
     assert.match(await root.locator('[data-status]').textContent(),/当前可用 1\/1/);
+    await page.waitForFunction(()=>document.querySelector('[data-rebuild]').disabled);
     const before=calls;
     await page.evaluate(()=>rebuildMemoryVectors(captureMemoryScope(C().id)));
     assert.equal(calls,before);
+
+    await page.evaluate(async()=>{
+      embApi.key='';
+      for(let i=0;i<15;i++)addMemoryEvent(C().id,'Additional historic event '+i,'chat');
+      await dataDB.set(store._realKey('globalMemory'),globalMemory);
+      embApi.key='mock';embApi.model='bad-model';
+      document.querySelector('.modal-mask').remove();
+    });
+    await page.locator('#_chatmenu').click();await page.locator('#_mm_memory').click();
+    failureStatus=401;const beforeFailure=calls;
+    await root.locator('[data-rebuild]').click();await page.locator('#_nc_ok').click();
+    await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('HTTP 401'));
+    const failureText=await root.locator('[data-status]').textContent();
+    assert.match(failureText,/当前可用 0\/16/);assert.match(failureText,/全部失败/);
+    assert.match(failureText,/已停止后续请求/);assert.doesNotMatch(failureText,/SECRET_KEY|private input|部分失败/);
+    assert.equal(calls-beforeFailure,1);
+    failureStatus=503;const beforeAll=calls;
+    await root.locator('[data-rebuild]').click();await page.locator('#_nc_ok').click();
+    await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('HTTP 503'));
+    assert.equal(calls-beforeAll,16);
+    assert.match(await root.locator('[data-status]').textContent(),/失败 16.*全部失败/);
+    failureStatus=0;
+    // Exercise the real usage recorder and IDB implementation after HTTP success.
+    encoded=true;const beforeEncoded=calls;
+    await root.locator('[data-rebuild]').click();await page.locator('#_nc_ok').click();
+    await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('响应格式'));
+    assert.equal(calls-beforeEncoded,16);
+    assert.match(await root.locator('[data-status]').textContent(),/失败 16.*全部失败.*HTTP 200/);
+    assert.match(await root.locator('[data-status]').textContent(),/embedding 为字符串编码，需返回 float 数组/);
+    assert.doesNotMatch(await root.locator('[data-status]').textContent(),/mock-encoded-vector/);
+    encoded=false;const beforeSuccess=calls;
+    await root.locator('[data-rebuild]').click();await page.locator('#_nc_ok').click();
+    await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('已完成'));
+    assert.equal(calls-beforeSuccess,16);
+    assert.match(await root.locator('[data-status]').textContent(),/当前可用 16\/16.*失败 0/);
+    const persisted=await page.evaluate(async()=>({
+      rows:(await dataDB.get(_vecKey(C().id))).filter(v=>v.space===_embeddingSpace()),
+      usage:Object.values(await dataDB.get('modelUsageByDay')).filter(v=>v.requests>=32)
+    }));
+    assert.equal(persisted.rows.length,16);
+    assert.ok(persisted.rows.every(v=>v.emb.length===1024&&v.emb[0]===0.25));
+    assert.equal(persisted.usage.length,1);
+    assert.ok(persisted.usage[0].input>=32*12);
+    const usageFailure=await page.evaluate(async()=>{
+      const original=store.get,errors=[];
+      store.get=(key,fallback)=>{if(key==='modelUsageByDay')throw new Error('mock usage read failure');return original(key,fallback)};
+      try{return {vector:await getEmbedding('usage failure probe',undefined,{onError:e=>errors.push(e)}),errors}}
+      finally{store.get=original}
+    });
+    assert.equal(usageFailure.vector.length,1024);
+    assert.deepEqual(usageFailure.errors,[]);
+    await page.evaluate(async()=>{
+      getCharMemory(C().id).keyEvents=getCharMemory(C().id).keyEvents.slice(0,1);
+      await dataDB.set(store._realKey('globalMemory'),globalMemory);
+      document.querySelector('.modal-mask').remove();
+    });
 
     const other=await context.newPage();
     await other.goto('http://127.0.0.1:8000/');await other.locator('#_homeslider').waitFor();

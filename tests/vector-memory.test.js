@@ -23,7 +23,7 @@ function harness(extra = {}) {
       calls.push({ url, ...JSON.parse(options.body) });
       return { ok: true, json: async () => ({ data: [{ embedding: [1, 0] }] }) };
     },
-    AbortSignal, _recordModelUsage() {}, uid: () => `id${++id}`,
+    AbortSignal, AbortController, _recordModelUsage() {}, uid: () => `id${++id}`,
     getMsgs: () => [], saveMsgs() {}, saveCharList() {}, alert() {},
     getMemApi: () => ({ key: 'mock' }), askAIJson: async () => null,
     getApi: () => ({ key: 'mock' }), window:{}, worldBooks:[], styleBooks:[],
@@ -38,6 +38,114 @@ function harness(extra = {}) {
   return { ctx, c, db, calls, switchSlot(value) { slot = value; } };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('bge-m3 float encoding writes a vector with one request', async () => {
+  const requests=[],errors=[];
+  const {ctx,c,db}=harness({fetch:async(_url,{body})=>{
+    const request=JSON.parse(body);requests.push(request);
+    return {ok:true,status:200,json:async()=>({data:[{embedding:request.encoding_format==='float'?[0.25,-0.001]:'mock-encoded-vector'}]})};
+  }});
+  ctx.embApi.key='';ctx.addMemoryEvent(c.id,'historic appointment','chat');
+  ctx.embApi.key='mock';ctx.embApi.model='bge-m3';
+  const scope=ctx.captureMemoryScope(c.id);
+  assert.equal(await ctx.rebuildMemoryVectors(scope,{onError:e=>errors.push(e)}),'complete');
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].model,'bge-m3');
+  assert.equal(requests[0].encoding_format,'float');
+  assert.deepEqual(db.get(scope.key)[0].emb,[0.25,-0.001]);
+  assert.deepEqual(errors,[]);
+});
+
+test('embedding validation distinguishes response shapes using only fixed diagnostics', async () => {
+  for(const [payload,reason] of [
+    [{},'响应缺少有效的 data 数组'],
+    [{data:[]},'响应缺少有效的 data 数组'],
+    [{data:[{}]},'响应缺少 embedding 字段'],
+    [{data:[{embedding:'SECRET_KEY private vector'}]},'embedding 为字符串编码，需返回 float 数组'],
+    [{data:[{embedding:{secret:'SECRET_KEY'}}]},'embedding 类型无效，需返回数组'],
+    [{data:[{embedding:[]}]},'embedding 为空数组'],
+    [{data:[{embedding:[1,'SECRET_KEY']}]},'embedding 含非数值或非有限数值'],
+    [{data:[{embedding:[Infinity]}]},'embedding 含非数值或非有限数值'],
+    [{data:[{embedding:[0,0]}]},'embedding 为全零数组'],
+  ]){
+    let calls=0;const errors=[];
+    const {ctx}=harness({fetch:async()=>{
+      calls++;return {ok:true,status:200,json:async()=>payload};
+    }});
+    assert.equal(await ctx.getEmbedding('private input',undefined,{onError:e=>errors.push(e)}),null);
+    assert.equal(calls,1);
+    assert.deepEqual(JSON.parse(JSON.stringify(errors)),[{category:'响应格式',status:200,reason,fatal:false}]);
+  }
+});
+
+test('fatal configuration errors stop a 16-event rebuild and expose only safe diagnostics', async () => {
+  for(const status of [401,403,404,400]){
+    let calls=0;const errors=[];
+    const {ctx,c}=harness({fetch:async()=>{
+      calls++;return {ok:false,status,json:async()=>({error:{message:'model not supported SECRET_KEY private input'}})};
+    }});
+    ctx.embApi.key='';
+    for(let i=0;i<16;i++)ctx.addMemoryEvent(c.id,`historic appointment ${i}`,'chat');
+    ctx.embApi.key='mock';
+    assert.equal(await ctx.rebuildMemoryVectors(ctx.captureMemoryScope(c.id),{onError:e=>errors.push(e)}),'failed');
+    assert.equal(calls,1);assert.equal(errors[0].status,status);assert.equal(errors[0].fatal,true);
+    assert.doesNotMatch(JSON.stringify(errors),/SECRET_KEY|private input/);
+    const state=await ctx.vectorIndexStatus(ctx.captureMemoryScope(c.id));
+    assert.equal(state.failed,1);assert.equal(state.pending.length,16);
+    assert.ok(ctx.searchMemoryByKeyword(c.id,'historic appointment',5).length);
+  }
+});
+
+test('default 4s and rebuild 30s budgets support cancellation without AbortSignal static methods', async () => {
+  const timers=new Map(), errors=[];
+  const {ctx,c}=harness({AbortSignal:{},setTimeout:(fn,ms)=>{timers.set(ms,fn);return ms},clearTimeout:ms=>timers.delete(ms),
+    fetch:async(_url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(new Error('secret network text'))))});
+  const query=ctx.getEmbedding('query',undefined,{onError:e=>errors.push(e)});
+  assert.ok(timers.has(4000));timers.get(4000)();await query;
+  assert.equal(errors[0].category,'超时');assert.equal(timers.size,0);
+  ctx.embApi.key='';ctx.addMemoryEvent(c.id,'historic appointment','chat');ctx.embApi.key='mock';
+  const controller=new AbortController();
+  const rebuild=ctx.rebuildMemoryVectors(ctx.captureMemoryScope(c.id),{signal:controller.signal});
+  await flush();assert.ok(timers.has(30000));assert.equal(timers.has(4000),false);
+  controller.abort();assert.equal(await rebuild,'cancelled');assert.equal(timers.size,0);
+  let calls=0;ctx.fetch=async()=>{calls++};
+  await ctx.getEmbedding('query',controller.signal);assert.equal(calls,0);
+});
+
+test('concurrent requests isolate errors and reject malformed responses without retries', async () => {
+  const errorsA=[],errorsB=[];let finish;
+  const {ctx}=harness({fetch:async(_url,{body})=>JSON.parse(body).input==='first'
+    ?new Promise(resolve=>{finish=resolve})
+    :{ok:true,status:200,json:async()=>({data:[{embedding:[0,0]}]})}});
+  const first=ctx.getEmbedding('first',undefined,{onError:e=>errorsA.push(e)});
+  await ctx.getEmbedding('second',undefined,{onError:e=>errorsB.push(e)});
+  finish({ok:false,status:503,json:async()=>{throw new Error('html with secret')}});await first;
+  assert.equal(errorsA[0].status,503);assert.equal(errorsB[0].category,'响应格式');
+  assert.equal(errorsA.length,1);assert.equal(errorsB.length,1);
+});
+
+test('mixed rebuild preserves successes and network/JSON errors provide safe reasons', async () => {
+  let calls=0;
+  const {ctx,c}=harness({fetch:async()=>++calls===1
+    ?{ok:false,status:500,json:async()=>({error:'secret'})}
+    :{ok:true,status:200,json:async()=>({data:[{embedding:[1,0]}]})}});
+  ctx.embApi.key='';
+  for(let i=0;i<2;i++)ctx.addMemoryEvent(c.id,`historic event ${i}`,'chat');
+  ctx.embApi.key='mock';
+  assert.equal(await ctx.rebuildMemoryVectors(ctx.captureMemoryScope(c.id)),'failed');
+  assert.equal(calls,2);
+  const state=await ctx.vectorIndexStatus(ctx.captureMemoryScope(c.id));
+  assert.equal(state.ready,1);assert.equal(state.failed,1);
+  for(const [fetch,category] of [
+    [async()=>{throw new Error('secret')},'网络'],
+    [async()=>({ok:true,status:200,json:async()=>{throw new Error('secret')}}),'响应格式'],
+    [async()=>({ok:true,status:200,json:async()=>null}),'响应格式'],
+  ]){
+    ctx.fetch=fetch;const errors=[];
+    assert.equal(await ctx.getEmbedding('query',undefined,{onError:e=>errors.push(e)}),null);
+    assert.equal(errors[0].category,category);assert.doesNotMatch(JSON.stringify(errors),/secret/);
+  }
+});
 
 test('long turn retains tail facts in one bounded embedding and bounded injected memory', async () => {
   const {ctx,c,calls}=harness();
