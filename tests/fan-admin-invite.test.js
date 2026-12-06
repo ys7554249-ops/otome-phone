@@ -137,6 +137,7 @@ test('deleting a save cancels its invitation before asynchronous data cleanup st
   const pending=deferred(),cleanup=deferred(),e=environment({pending}),modal=e.open();
   const request=modal.controls.get('#_gcpullnpc').onclick();modal.close();
   const meta={list:[{id:'A'},{id:'B'}]};
+  e.ctx._chatRequestOwners=new Map();e.ctx._memoryScopeEpoch=0;
   e.ctx.getSavesMeta=()=>meta;e.ctx.saveSavesMeta=()=>{};e.ctx._currentSlot='A';
   e.ctx.store.cache={'slot_A::groups':[]};
   e.ctx.store.delRaw=()=>cleanup.promise;e.ctx.switchSlot=async()=>true;

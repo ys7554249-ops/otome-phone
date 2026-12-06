@@ -277,6 +277,7 @@ test('dungeon back goes to the list then home without reopening saved play', () 
   const shown = [];
   const entries = [];
   Object.assign(context, {
+    activeCharId:'c', _memKey:id=>id, _memoryViewScope:'', _memoryScopeEpoch:0, _chatRequestOwners:new Map(),
     addEventListener(type, callback) { if (type === 'popstate') popstate = callback; },
     history: {
       get state() { return entries.at(-1); },

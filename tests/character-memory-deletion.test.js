@@ -24,7 +24,7 @@ function harness(extra = {}) {
   const ctx = {
     console: { log() {}, warn() {}, error() {} },
     charList: [c], activeCharId: c.id, currentQuote: null,
-    store: { get: (_key, fallback) => fallback, set() {} },
+    store: { cache:{}, get: (_key, fallback) => fallback, set() {}, _realKey: key => `slot_default::${key}` },
     getMsgs: cid => messages.get(cid) || [],
     saveMsgs: (cid, history) => messages.set(cid, structuredClone(history)),
     saveCharList() {},
@@ -177,7 +177,7 @@ test('deletion unwinds state, removes only the linked duplicate turn and preserv
   ctx.rememberChatTurn(c, [deletedUser], [removed]);
   const mem = ctx.getCharMemory(c.id);
   const [keptEvent, droppedEvent] = mem.keyEvents;
-  db.set('_vec_c1', [keptEvent, droppedEvent].map(e => ({ ...e, emb: [1, 0] })));
+  db.set(ctx._vecKey(c.id), [keptEvent, droppedEvent].map(e => ({ ...e, text:e.text.slice(0,500), emb: [1, 0], space:ctx._embeddingSpace() })));
   ctx.getEmbedding = async () => [1, 0];
   mem.summary = '自动摘要：桥边的争吵';
   mem.manualSummary = '用户手写的设定';
@@ -201,6 +201,7 @@ test('consolidated memory survives deleting source or newer messages and reloadi
   for (const deleteSource of [true, false]) {
     const storage = new Map();
     const store = {
+      _realKey: key => `slot_default::${key}`,
       get: (key, fallback) => storage.has(key) ? structuredClone(storage.get(key)) : fallback,
       set: (key, value) => storage.set(key, structuredClone(value)),
     };
@@ -282,11 +283,11 @@ test('continuity still carries the latest surviving offline dialogue into online
   assert.match(sent.at(-1).content, /承接最后一段线下剧情/);
 });
 
-test('online chat sends after the shared deadline even with stalled avatar and vector lookup', async () => {
-  let expire, sent, avatarRole, searched;
+test('online chat gives stalled retrieval its independent four-second deadline', async () => {
+  let expire, expireSearch, sent, avatarRole, searched;
   const stalled = new Promise(() => {});
   const { ctx, c } = harness({
-    setTimeout(fn, ms) { assert.equal(ms, 1200); expire = fn; return 1; },
+    setTimeout(fn, ms) { if(ms===4000)expireSearch=fn;else {assert.equal(ms,1200);expire=fn;} return 1; },
     clearTimeout() {},
     _personaAvatarB64(role) { avatarRole = role; return stalled; },
     callLLM: async options => { sent = options; return { ok: true, text: '周五见。' }; }
@@ -302,16 +303,19 @@ test('online chat sends after the shared deadline even with stalled avatar and v
   assert.equal(searched, true);
   assert.equal(sent, undefined);
   expire();
+  await Promise.resolve();
+  assert.equal(sent,undefined);
+  expireSearch();
   assert.equal((await reply).text, '周五见。');
   const parts = sent.messages.at(-1).content;
   assert.equal(parts.find(part => part.type === 'image_url').image_url.url, c.avatar);
   assert.match(parts.at(-1).text, /旧书店约好周五见面/);
 });
 
-test('offline replies also send after optional avatar and memory preparation stalls', async () => {
-  let expire, sent;
+test('offline replies also bound retrieval independently of avatars', async () => {
+  let expire, expireSearch, sent;
   const { ctx, c } = harness({
-    setTimeout(fn, ms) { assert.equal(ms, 1200); expire = fn; return 1; },
+    setTimeout(fn, ms) { if(ms===4000)expireSearch=fn;else {assert.equal(ms,1200);expire=fn;} return 1; },
     clearTimeout() {},
     _personaAvatarB64: () => new Promise(() => {}),
     callLLM: async options => { sent = options; return { ok: true, text: '继续故事。' }; },
@@ -323,6 +327,7 @@ test('offline replies also send after optional avatar and memory preparation sta
   await Promise.resolve();
   assert.equal(sent, undefined);
   expire();
+  expireSearch();
   assert.equal((await reply).text, '继续故事。');
   assert.ok(sent);
 });

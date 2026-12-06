@@ -770,10 +770,30 @@ const dataDB = {
     });
   },
   set(key, value) {
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
       const tx = dataDB._db.transaction('data', 'readwrite');
       tx.objectStore('data').put({ key, value });
       tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB write failed'));
+    });
+  },
+  update(key, change, guard) {
+    return new Promise((resolve, reject) => {
+      const tx = dataDB._db.transaction('data', 'readwrite');
+      const table = tx.objectStore('data');
+      const req = table.get(key);
+      let value;
+      req.onsuccess = () => {
+        const apply = () => {try { value = change(req.result?.value); if(value!==undefined)table.put({key, value}); }
+        catch (error) { tx.abort(); reject(error); }
+        };
+        if(guard){
+          const check=table.get(guard.key);
+          check.onsuccess=()=>{if(guard.valid(check.result?.value))apply();else value=req.result?.value};
+        }else apply();
+      };
+      tx.oncomplete = () => resolve(value);
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB update failed'));
     });
   },
   del(key) {
@@ -3125,6 +3145,32 @@ function _memKey(cid){
   return gi === 0 ? id : id+'_g'+gi;
 }
 
+let _memoryScopeEpoch=0, _memoryViewScope=''
+function captureMemoryScope(charId){
+  const c=charList.find(x=>x.id===charId)
+  const key=store._realKey('_vec_'+_memKey(charId))
+  const persona=typeof activePersonaId==='undefined'?'':activePersonaId
+  const binding=c?.bindPersonaId
+  const memory=getCharMemory(charId)
+  const revision=memory._deleteRevision
+  const epoch=_memoryScopeEpoch
+  let valid=true
+  return {charId,key,memory,memoryKey:_memKey(charId),storageKey:store._realKey('globalMemory'),valid:()=>valid=valid&&epoch===_memoryScopeEpoch&&charList.includes(c)&&!c?.isDeleted&&key===store._realKey('_vec_'+_memKey(charId))&&binding===c?.bindPersonaId&&persona===(typeof activePersonaId==='undefined'?'':activePersonaId)&&globalMemory[_memKey(charId)]===memory&&memory._deleteRevision===revision}
+}
+
+// UTF-8 bytes upper-bound input tokens for byte-tokenized embedding providers.
+function boundedMemoryText(text, bytes=6000){
+  const chars=Array.from(String(text||''))
+  const size=ch=>ch.codePointAt(0)>65535?4:ch.charCodeAt(0)>2047?3:ch.charCodeAt(0)>127?2:1
+  if(chars.reduce((n,ch)=>n+size(ch),0)<=bytes) return chars.join('')
+  let head='',tail='',a=0,b=chars.length-1,used=32
+  while(a<=b){
+    const ch=chars[a++]; if(used+size(ch)>bytes)break;head+=ch;used+=size(ch)
+    if(a<=b){const end=chars[b--];if(used+size(end)>bytes)break;tail=end+tail;used+=size(end)}
+  }
+  return head+' [中段已截断] '+tail
+}
+
 // 智能清洗记忆片段（保留动作与心理描写，过滤系统标签和多余空白）
 function formatMemorySnippet(text, maxLen = 60) {
   if (!text) return '';
@@ -3163,7 +3209,7 @@ function getMemoryPromptText(charId) {
   if (tableText) text += tableText + '\n';
   if (mem.summary) text += `【长期记忆摘要】\n${mem.summary.slice(0,8000)}\n`;
   if (recent.length) {
-    text += `【近期关键事件】\n${recent.map(e => e.text).join('；')}`;
+    text += `【近期关键事件】\n${boundedMemoryText(recent.map(e => boundedMemoryText(e.text,600)).join('；'),6000)}`;
   }
   // 记忆档案用第三人称记录，容易被模型照抄成"某某说…"。这里显式纠正视角，
   // 否则角色会在主动消息、查岗这类短回复里用自己的名字指代自己。
@@ -3305,7 +3351,7 @@ function addMemoryEvent(charId,text,source,mode,meta,messages){
   const _evtTime = (_chr && _chr.storyTimeline) ? _chr.storyTimeline : new Date().toLocaleString()
   // 事件发生场景：显式传入优先，否则按该角色当前所处模式推断
   const _mode = mode || (_chr ? (_chr.offlineMode?'offline':'online') : '')
-  const evt = {id:uid(), text:text.slice(0,1000), time:_evtTime, source:source||'chat', mode:_mode, meta:!!meta}
+  const evt = {id:uid(), text:boundedMemoryText(text), time:_evtTime, source:source||'chat', mode:_mode, meta:!!meta}
   if(messages?.length) evt.messageIds=messages.map(m=>m._memoryId ||= uid())
   mem.keyEvents.push(evt)
   if(mem.keyEvents.length>1000) mem.keyEvents=mem.keyEvents.slice(-1000)
@@ -3316,10 +3362,10 @@ function addMemoryEvent(charId,text,source,mode,meta,messages){
 
 function rememberChatTurn(c, users, replies){
   const offline=c.offlineMode
-  const userBrief=users.map(m=>formatMemorySnippet(m.text||(m.image?'（发送了图片）':''),offline?120:50)).filter(Boolean).join('；')
-  const replyBrief=replies.map(m=>formatMemorySnippet(m.text,offline?400:80)).filter(Boolean).join('；')
+  const userBrief=boundedMemoryText(users.map(m=>formatMemorySnippet(m.text||(m.image?'（发送了图片）':''),Infinity)).filter(Boolean).join('；'),2900)
+  const replyBrief=boundedMemoryText(replies.map(m=>formatMemorySnippet(m.text,Infinity)).filter(Boolean).join('；'),2900)
   const text=[userBrief&&`用户：${userBrief}`,replyBrief&&`${c.name}：${replyBrief}`].filter(Boolean).join(' → ')
-  if(text) addMemoryEvent(c.id,text.slice(0,offline?800:250),'chat',offline?'offline':'online',false,[...users,...replies])
+  if(text) addMemoryEvent(c.id,text,'chat',offline?'offline':'online',false,[...users,...replies])
 }
 
 function removeChatMessages(c, history, removed){
@@ -3422,72 +3468,188 @@ function searchMemoryByKeyword(charId, query, topK){
       }
     }
     // 越靠后的事件（越新）给一点点加成，同分时新的优先
-    score += idx * 0.001
     return {evt, score, idx}
   })
 
   return scored
     .filter(x => x.score >= 2)   // 至少命中一个二字词或以上，避免噪音
-    .sort((a,b) => b.score - a.score)
+    .sort((a,b) => b.score - a.score || b.idx - a.idx)
     .slice(0, topK || 5)
     .map(x => x.evt)
 }
 // ===== 向量化记忆引擎 =====
-async function getEmbedding(text){
+function _embeddingSpace(){
+  const base=(embApi.baseUrl||'').trim().replace(/\/+$/,'')||'https://api.openai.com/v1'
+  return JSON.stringify([base.endsWith('/v1')?base:base+'/v1',embApi.model||'text-embedding-3-small'])
+}
+async function getEmbedding(text, signal){
   if(!embApi.key||!text) return null
-  const base=(embApi.baseUrl||'https://api.openai.com/v1').replace(/\/$/,'')
+  const base=(embApi.baseUrl||'').trim().replace(/\/+$/,'')||'https://api.openai.com/v1'
   const url=base.endsWith('/v1')?base+'/embeddings':base+'/v1/embeddings'
   const model=embApi.model||'text-embedding-3-small'
   try{
     const r=await fetch(url,{
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+embApi.key},
-      signal:AbortSignal.timeout(4000),
-      body:JSON.stringify({model,input:text.slice(0,500)})
+      signal:signal&&AbortSignal.any?AbortSignal.any([signal,AbortSignal.timeout(4000)]):AbortSignal.timeout(4000),
+      body:JSON.stringify({model,input:boundedMemoryText(text)})
     })
     const j=await r.json()
-    if(r.ok&&!j.error)_recordModelUsage(j.usage,model,'embedding')
-    return j.data?.[0]?.embedding||null
+    if(!r.ok||j.error) return null
+    _recordModelUsage(j.usage,model,'embedding')
+    const vector=j.data?.[0]?.embedding
+    return Array.isArray(vector)&&vector.length&&vector.every(Number.isFinite)&&vector.some(n=>n!==0)?vector:null
   }catch(e){console.error('[emb]',e);return null}
 }
 
-// 向量库也按开场白槽位隔离，否则同一角色的不同存档会互相串记忆
-function _vecKey(charId){ return '_vec_'+_memKey(charId) }
+async function boundedMemorySearch(task){
+  let timer
+  try{return await Promise.race([Promise.resolve(task).catch(()=>[]),new Promise(resolve=>{timer=setTimeout(()=>resolve([]),4000)})])}
+  finally{clearTimeout(timer)}
+}
 
-async function storeMemoryVec(charId,text,source){
+// 向量库也按开场白槽位隔离，否则同一角色的不同存档会互相串记忆
+function _vecKey(charId){ return store._realKey('_vec_'+_memKey(charId)) }
+const _vecWrites=new Map()
+const _vecJobs=new Map()
+async function _updateVectorData(key,change,guard){
+  if(dataDB.update) return dataDB.update(key,change,guard)
+  // Older test/storage adapters are serialized locally; browsers use IDB above.
+  const value=change(await dataDB.get(key));await dataDB.set(key,value);return value
+}
+
+async function storeMemoryVec(charId,text,source,options={}){
   if(!embApi.key||!text||text.length<5) return
-  const key=_vecKey(charId)
+  const scope=options.scope||captureMemoryScope(charId)
+  const key=scope.key
+  const space=_embeddingSpace()
+  const started=Date.now()
+  text=boundedMemoryText(text);source=source||'chat'
+  const current=()=>scope.valid()&&space===_embeddingSpace()&&!options.signal?.aborted
+  const matches=v=>v.text===text&&v.source===source&&v.space===space&&Array.isArray(v.emb)&&v.emb.length&&v.emb.every(Number.isFinite)&&v.emb.some(n=>n!==0)
+  const run=async()=>{
+    if(!current()) return 'cancelled'
+    if((await dataDB.get(key)||[]).some(matches)) return 'ready'
+    if((await dataDB.get(key+'::failures')||[]).some(v=>v.text===text&&v.space===space&&v.time>=started))return 'failed'
+    const claimKey=key+'::claim', token=uid()+Math.random(), failedKey=key+'::failures'
+    const claim=await _updateVectorData(claimKey,old=>old?.until>Date.now()?old:{token,until:Date.now()+30000})
+    if(claim.token!==token) return 'busy'
+    try{
+      if(!current()) return 'cancelled'
+      if((await dataDB.get(key)||[]).some(matches)) return 'ready'
+      const emb=await getEmbedding(text,options.signal)
+      if(!current()) return 'cancelled'
+      if(!emb){
+        await _updateVectorData(failedKey,old=>[...(old||[]).filter(v=>v.text!==text||v.space!==space),{text,source,space,time:Date.now()}].slice(-500))
+        return 'failed'
+      }
+      const memoryKey=_memKey(charId),revision=scope.memory._deleteRevision
+      const arr=await _updateVectorData(key,old=>{
+        if(!current())return old||[]
+        const arr=old||[]
+        if(!arr.some(matches))arr.push({id:uid(),text,emb,time:Date.now(),source,space})
+        return arr.slice(-500)
+      },{key:store._realKey('globalMemory'),valid:saved=>saved?.[memoryKey]?._deleteRevision===revision&&saved?.[memoryKey]?.keyEvents?.some(e=>e.source===source&&boundedMemoryText(e.text)===text)})
+      if(arr)store.cache[key]=arr
+      return arr?.some(matches)?'ready':'cancelled'
+    }finally{
+      await _updateVectorData(claimKey,old=>old?.token===token?null:old)
+    }
+  }
+  const write=(_vecWrites.get(key)||Promise.resolve()).catch(()=>{}).then(()=>
+    typeof navigator!=='undefined'&&navigator.locks?navigator.locks.request(key,run):run())
+  _vecWrites.set(key,write)
+  try{return await write}catch(e){console.error('[vec store]',e);return 'failed'}
+  finally{if(_vecWrites.get(key)===write)_vecWrites.delete(key)}
+}
+
+async function vectorIndexStatus(scope){
+  const space=_embeddingSpace(), arr=await dataDB.get(scope.key)||[]
+  const failures=await dataDB.get(scope.key+'::failures')||[]
+  const saved=dataDB.update?await dataDB.get(scope.storageKey):null
+  const memory=dataDB.update?saved?.[scope.memoryKey]:scope.memory
+  const events=(memory?.keyEvents||[]).filter(e=>e.source!=='模式切换'&&e.text?.length>=5).slice(-500)
+  const usable=(v,e)=>v.text===boundedMemoryText(e.text)&&v.source===(e.source||'chat')&&v.space===space&&Array.isArray(v.emb)&&v.emb.length&&v.emb.every(Number.isFinite)&&v.emb.some(n=>n!==0)
+  const pending=events.filter(e=>!arr.some(v=>usable(v,e)))
+  const failed=pending.filter(e=>failures.some(v=>v.text===boundedMemoryText(e.text)&&v.space===space)).length
+  return {total:events.length,ready:events.length-pending.length,pending,failed,legacy:arr.filter(v=>!v.space).length}
+}
+
+async function rebuildMemoryVectors(scope,{signal,onProgress=()=>{}}={}){
+  if(_vecJobs.has(scope.key)||!scope.valid()||!embApi.key)return 'busy'
+  const space=_embeddingSpace()
+  _vecJobs.set(scope.key,true)
   try{
-    const emb=await getEmbedding(text)
-    if(!emb) return
-    const arr=await dataDB.get(key)||[]
-    // 去重：如果已有高度相似的记忆就跳过
-    if(arr.some(v=>v.text===text.slice(0,500)&&v.source===source)) return
-    arr.push({id:uid(),text:text.slice(0,500),emb:emb,time:Date.now(),source:source||'chat'})
-    if(arr.length>500) arr.splice(0,arr.length-500)
-    await dataDB.set(key,arr)
-    console.log('[vec] stored:',text.slice(0,30),'... total:',arr.length)
-  }catch(e){console.error('[vec store]',e)}
+    const status=await vectorIndexStatus(scope)
+    let done=0,failed=0
+    onProgress(done,status.pending.length,failed)
+    for(const event of status.pending){
+      if(signal?.aborted||!scope.valid()||space!==_embeddingSpace())return 'cancelled'
+      const result=await storeMemoryVec(scope.charId,event.text,event.source,{scope,signal})
+      if(result==='cancelled'||result==='busy')return result
+      if(result!=='ready')failed++
+      onProgress(++done,status.pending.length,failed)
+    }
+    return failed?'failed':'complete'
+  }finally{_vecJobs.delete(scope.key)}
+}
+
+function mountVectorIndexPanel(root,charId){
+  const scope=captureMemoryScope(charId)
+  root.innerHTML='<div class="card-t">向量索引</div><div data-status role="status">正在读取索引…</div><button class="btn-sub" data-rebuild disabled>手动重建历史索引</button><button class="btn-sub" data-cancel disabled>取消重建</button><div style="font-size:11px;line-height:1.8">本地关键词检索免费。向量写入与检索会调用 embedding API，按服务商输入 Token 计费。重建仅处理最近 500 条可用事件中缺失的索引，每事件至多一次调用，无自动重试或摘要调用。事件最多 6000 UTF-8 字节（保守输入预算 6000 Token），超长保留首尾并标记中段截断；保留最多 1000 事件、500 向量。近期与召回上下文各限 6000 字节。旧事件已丢失的正文无法从索引恢复。</div>'
+  const status=root.querySelector('[data-status]'),button=root.querySelector('[data-rebuild]'),cancel=root.querySelector('[data-cancel]')
+  let controller=null
+  const refresh=async()=>{
+    const state=await vectorIndexStatus(scope)
+    status.textContent=scope.valid()?`当前可用 ${state.ready}/${state.total}；待重建 ${state.pending.length}；旧格式 ${state.legacy}；失败 ${state.failed}`:'范围已变更，请重新打开记忆面板'
+    button.disabled=!scope.valid()||!embApi.key||!state.pending.length||!!controller
+    return state
+  }
+  cancel.onclick=()=>{controller?.abort();cancel.disabled=true;status.textContent='已取消，已完成索引保留；已发出的请求可能仍计费。'}
+  button.onclick=async()=>{
+    if(controller||!scope.valid())return
+    button.disabled=true
+    try{
+      const state=await vectorIndexStatus(scope)
+      if(!scope.valid()||!state.pending.length)return
+      const confirmedSpace=_embeddingSpace()
+      const confirmed=await new Promise(resolve=>showNiceConfirm(`为当前角色与开场白重建 ${state.pending.length} 条事件索引？最多 ${state.pending.length} 次 embedding 调用，每次最多 6000 UTF-8 字节，按服务商 Token 价格收费。成功项保留，取消无法退还已发出请求的费用。`,()=>resolve(true),()=>resolve(false)))
+      if(!confirmed||!scope.valid()||confirmedSpace!==_embeddingSpace())return
+      controller=new AbortController();cancel.disabled=false
+      const result=await rebuildMemoryVectors(scope,{signal:controller.signal,onProgress:(done,total,failed)=>{
+        status.textContent=`重建进度 ${done}/${total}；失败 ${failed}`
+      }})
+      controller=null;cancel.disabled=true
+      await refresh()
+      status.textContent+=`；${({complete:'已完成',failed:'部分失败，成功索引已保留',cancelled:'已取消',busy:'其他页面正在处理，请稍后刷新'})[result]}`
+    }catch(error){status.textContent='索引读取或写入失败，已有索引保留：'+error.message}
+    finally{controller=null;cancel.disabled=true;button.disabled=!scope.valid()||!embApi.key}
+  }
+  refresh().catch(()=>{status.textContent='索引读取失败，请重新打开面板'})
 }
 
 function cosineSim(a,b){
-  if(!a||!b||a.length!==b.length) return 0
+  if(!Array.isArray(a)||!Array.isArray(b)||!a.length||a.length!==b.length||!a.every(Number.isFinite)||!b.every(Number.isFinite)) return 0
   let dot=0,na=0,nb=0
   for(let i=0;i<a.length;i++){dot+=a[i]*b[i];na+=a[i]*a[i];nb+=b[i]*b[i]}
   return dot/(Math.sqrt(na)*Math.sqrt(nb)+1e-8)
 }
 
-async function searchMemoryByVector(charId,query,topK){
+async function searchMemoryByVector(charId,query,topK,scope=captureMemoryScope(charId)){
   topK=topK||5
-  const key=_vecKey(charId)
+  const key=scope.key
+  const space=_embeddingSpace()
   try{
-    const qEmb=await getEmbedding(query)
-    if(!qEmb) return []
     const arr=await dataDB.get(key)||[]
-    if(!arr.length) return []
-    if(key!==_vecKey(charId)) return []
-    const live=new Set(getCharMemory(charId).keyEvents.filter(e=>e.source!=='模式切换').map(e=>JSON.stringify([e.source||'chat',e.text.slice(0,500)])))
-    const scored=arr.filter(v=>live.has(JSON.stringify([v.source||'chat',v.text])))
+    const live=new Set(scope.memory.keyEvents.filter(e=>e.source!=='模式切换').map(e=>JSON.stringify([e.source||'chat',boundedMemoryText(e.text)])))
+    const candidates=arr.filter(v=>v.space===space&&live.has(JSON.stringify([v.source||'chat',v.text])))
+    if(!candidates.length||!scope.valid()) return []
+    const qEmb=await getEmbedding(query)
+    if(!qEmb||!scope.valid()||space!==_embeddingSpace()) return []
+    const saved=dataDB.update?await dataDB.get(scope.storageKey):null
+    if(!scope.valid())return []
+    const surviving=dataDB.update?new Set((saved?.[scope.memoryKey]?.keyEvents||[]).map(e=>JSON.stringify([e.source||'chat',boundedMemoryText(e.text)]))):live
+    const scored=candidates.filter(v=>surviving.has(JSON.stringify([v.source||'chat',v.text])))
       .map(v=>({text:v.text,time:v.time,score:cosineSim(qEmb,v.emb)}))
     scored.sort((a,b)=>b.score-a.score)
     return scored.slice(0,topK).filter(s=>s.score>0.3)
@@ -3501,6 +3663,7 @@ function getMemoryHistory(charId){
   return {total:messages.length,records}
 }
 async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}){
+  const scope=captureMemoryScope(charId)
   const api=getMemApi()
   if(!api?.key){alert('请先配置聊天 API 或记忆总结 API');return false}
   const key=_memKey(charId), mem=getCharMemory(charId)
@@ -3522,7 +3685,7 @@ async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}){
   }
   if(batch) batches.push(batch)
   const revision=mem._deleteRevision, originalSummary=mem.summary
-  const isCurrent=()=>_memKey(charId)===key&&globalMemory[key]===mem&&mem._deleteRevision===revision&&mem.summary===originalSummary
+  const isCurrent=()=>scope.valid()&&_memKey(charId)===key&&globalMemory[key]===mem&&mem._deleteRevision===revision&&mem.summary===originalSummary
   let summary=originalSummary||'无'
   _memorySummariesInFlight.add(key)
   try{
@@ -3547,6 +3710,7 @@ async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}){
   }finally{_memorySummariesInFlight.delete(key)}
 }
 async function autoSummarizeMemory(charId, force = false){
+  const scope=captureMemoryScope(charId)
   const api=getMemApi()
   if(!api||!api.key){
     if(force) alert('请先配置聊天 API 或记忆总结 API')
@@ -3575,7 +3739,8 @@ async function autoSummarizeMemory(charId, force = false){
   if(!force && (Date.now()-(mem.lastSummaryTime||0)<1800000)) return false
   // 兜底：上次总结失败后 5 分钟内不自动重试（避免刷 token），手动触发不受限
   if(!force && (Date.now()-(mem._sumFailAt||0)<300000)) return false
-  const oldSummary = mem.summary || '无'
+  const originalSummary = mem.summary
+  const oldSummary = originalSummary || '无'
   const revision=mem._deleteRevision
   const snapshot=[]
   let eventChars=0
@@ -3584,7 +3749,7 @@ async function autoSummarizeMemory(charId, force = false){
     snapshot.push(e)
     eventChars+=e.text.length
   }
-  const isCurrent=()=>globalMemory[key]===mem&&mem._deleteRevision===revision
+  const isCurrent=()=>scope.valid()&&globalMemory[key]===mem&&mem._deleteRevision===revision
   const _modeLabel = e => (e.mode === 'offline' ? '线下见面' : e.mode === 'online' ? '线上聊天' : '')
   const events = [...snapshot,...fallback].map(e => `[时间: ${e.time || '未知时间'} | 场景: ${e.source || '互动'}${_modeLabel(e) ? ` | 方式: ${_modeLabel(e)}` : ''}] ${e.text}`).join('\n') || '无'
   const prompt = `你是角色「${c.name}」的记忆档案管理员。请将【旧的长期记忆】与【近期新事件】合并提炼，生成一份【带有具体时间线】的完整长期记忆档案。
@@ -3620,7 +3785,7 @@ ${events}
   _memorySummariesInFlight.add(key)
   try{
     const r=await callLLM({api,system:'你是记忆管理员，保留旧记忆核心，合并新内容，只输出摘要正文',messages:[{role:'user',content:prompt}],maxTokens:4096,timeout:120000})
-    if(!isCurrent()) return false
+    if(!isCurrent()||mem.summary!==originalSummary) return false
     const res=r?.ok&&typeof r.text==='string' ? r.text.trim() : ''
     if(!res||/^(?:[（(]?\s*(?:API|未配置API|请求未发出|请求超时)|(?:抱歉[，,。\s]*)?(?:我|对不起)?\s*(?:无法|不能)|sorry\b|i (?:cannot|can't)\b)/i.test(res)){
       mem._sumFailAt=Date.now()
@@ -3753,9 +3918,17 @@ function _bindChatReplyButton(charId,button,reply){
 }
 let _chatRequestTokenCounter=0
 function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout,onCancel,onRelease}={}){
+  _chatRequestOwners.get(charId)?.active
   if(!charId||_chatRequestOwners.has(charId))return null
   const controller=new AbortController()
-  const request={active:true,timer:null,finish:null,signal:controller.signal,partial:''}
+  const scope=typeof captureMemoryScope==='function'?captureMemoryScope(charId):null
+  let active=true
+  const request={get active(){
+    if(active&&request.scope&&!request.scope.valid()){
+      active=false;controller.abort();finalize()
+    }
+    return active
+  },set active(value){active=value},scope,timer:null,finish:null,signal:controller.signal,partial:''}
   request.updatePartial=text=>{
     if(!request.active||_chatRequestOwners.get(charId)!==request)return
     request.partial=text
@@ -3891,7 +4064,114 @@ function pickAvatar(obj,key,cb){
   inp.click()
 }
 
+const AVATAR_DECORATIONS={
+  cloud:{name:'云朵蝴蝶结',art:'<g stroke="#c5d9e8" stroke-width="2" stroke-linejoin="round"><path fill="#f7fcff" d="M7 34C0 32 1 23 8 22C6 12 21 8 26 17C35 15 39 29 30 32Z"/><path fill="#e9f4fc" d="M76 91C68 89 70 80 77 80C78 70 92 70 95 79C104 80 102 91 94 92Z"/></g><g fill="#f7dce8" stroke="#d9a9c0" stroke-width="2" stroke-linejoin="round"><path d="M69 14Q49 -2 53 19Q56 29 70 19Q81 34 88 24Q99 7 73 14Z"/><path d="M68 19L62 33L72 28L79 34L76 19"/><ellipse cx="71" cy="17" rx="5" ry="6"/></g><path d="M13 72L16 78L23 79L18 84L19 91L13 87L7 90L8 83L3 78L10 77Z" fill="#f9e6b9" stroke="#ddc899" stroke-width="1.5"/> '},
+  moon:{name:'星月晚安',art:'<path d="M27 3C4 1 -2 30 17 37C7 24 13 11 27 3Z" fill="#ffeac1" stroke="#d8c397" stroke-width="2"/><g fill="#e5def5" stroke="#bcb0d7" stroke-width="2" stroke-linejoin="round"><path d="M83 8L87 17L97 19L89 26L91 36L82 31L73 36L75 26L68 19L78 17Z"/><path d="M26 78L30 85L39 86L32 92L33 100L25 96L18 100L19 92L13 86L22 85Z"/></g><path d="M88 66V80M81 73H95M48 7V15M44 11H52" stroke="#d4bdcf" stroke-width="2.5" stroke-linecap="round"/>'},
+  cat:{name:'奶糖猫耳',art:'<g stroke="#d4b5c5" stroke-width="2.3" stroke-linejoin="round"><path fill="#fff5f7" d="M9 32L8 3Q24 5 34 17M66 17Q78 4 92 3L91 32"/><path fill="#f4d4e1" d="M15 24L14 11L26 18M75 18L86 11L85 24"/></g><g fill="#e5ddef" stroke="#c7b8d4" stroke-width="1.5"><ellipse cx="81" cy="88" rx="9" ry="7"/><ellipse cx="69" cy="80" rx="3" ry="4"/><ellipse cx="77" cy="76" rx="3" ry="4"/><ellipse cx="85" cy="76" rx="3" ry="4"/><ellipse cx="93" cy="81" rx="3" ry="4"/></g><path d="M4 63L15 66M3 71L14 71M4 79L15 76" stroke="#dfbccd" stroke-width="2.5" stroke-linecap="round"/>'},
+  bloom:{name:'花信微风',art:'<g fill="#fae0e9" stroke="#d6b0c2" stroke-width="1.5"><path d="M16 9C6 -2 0 11 8 17C-4 23 5 34 14 27C15 41 30 35 26 25C40 27 39 12 27 14C34 2 20 -4 16 9Z"/><path d="M83 76C73 65 66 78 75 84C63 90 73 100 81 93C83 105 97 99 93 90C106 91 105 77 94 79C100 68 87 64 83 76Z"/></g><g fill="#f9e8b8"><circle cx="18" cy="19" r="5"/><circle cx="85" cy="85" r="5"/></g><path d="M7 58Q-1 74 14 80Q20 67 7 58M92 33Q104 42 95 54Q83 47 92 33" fill="#d9e9df" stroke="#accbbb" stroke-width="2"/>'}
+}
+function normalizeAvatarDecoration(value){
+  if(!value||!['builtin','upload'].includes(value.kind))return null
+  if(value.kind==='builtin'&&!Object.hasOwn(AVATAR_DECORATIONS,value.source))return null
+  if(value.kind==='upload'&&!(typeof value.source==='string'&&/^img_[\w-]+$/.test(value.source)))return null
+  const bound=(v,min,max,fallback)=>typeof v==='number'&&Number.isFinite(v)?Math.max(min,Math.min(max,v)):fallback
+  return {kind:value.kind,source:value.source,scale:bound(value.scale,80,120,100),x:bound(value.x,-8,8,0),y:bound(value.y,-8,8,0)}
+}
+async function decodeAvatarDecoration(file){
+  if(!file||!['image/png','image/webp'].includes(file.type))throw new Error('请选择 PNG 或 WebP 图片')
+  if(!file.size||file.size>5*1024*1024)throw new Error('图片大小须在 5MB 以内')
+  const url=URL.createObjectURL(file),image=new Image()
+  try{
+    await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(new Error('图片无法解码，请更换文件'));image.src=url})
+    if(image.width*image.height>16777216)throw new Error('图片像素过大，请缩小至 1600 万像素以内')
+    const canvas=document.createElement('canvas'),ratio=Math.min(1,1024/Math.max(image.width,image.height))
+    canvas.width=Math.max(1,Math.round(image.width*ratio));canvas.height=Math.max(1,Math.round(image.height*ratio))
+    const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0,canvas.width,canvas.height)
+    const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data
+    let transparent=false,visible=false
+    for(let i=3;i<pixels.length;i+=4){if(pixels[i]<255)transparent=true;if(pixels[i]>0)visible=true}
+    if(!transparent||!visible)throw new Error('请选择带透明背景且有可见图案的挂件')
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))
+    if(!blob)throw new Error('图片处理失败')
+    return blob
+  }finally{URL.revokeObjectURL(url)}
+}
+async function exportAvatarDecoration(value){
+  const decoration=normalizeAvatarDecoration(value)
+  if(decoration?.kind==='upload'){
+    const url=await loadImage(decoration.source)
+    if(!url)throw new Error('挂件图片缺失')
+    const blob=await (await fetch(url)).blob()
+    decoration.source=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob)})
+  }
+  return decoration
+}
+async function importAvatarDecoration(value){
+  if(value?.kind==='upload'&&typeof value.source==='string'&&/^data:image\/(png|webp);base64,/.test(value.source)){
+    if(value.source.length>7*1024*1024)throw new Error('挂件图片大小超限')
+    const blob=await decodeAvatarDecoration(await (await fetch(value.source)).blob())
+    const source='img_'+uid();await imgDB.save(source,blob)
+    return normalizeAvatarDecoration({...value,source})
+  }
+  return normalizeAvatarDecoration(value)
+}
+function openAvatarDecoration(owner,save,refresh){
+  let draft=normalizeAvatarDecoration(owner.avatarDecoration),pending=null,previewUrl='',version=0
+  const opener=document.activeElement
+  showModal('头像装扮',(body,close)=>{
+    const mask=body.closest('.modal-mask'),box=body.closest('.modal-box')
+    box.setAttribute('role','dialog');box.setAttribute('aria-label','头像装扮');box.setAttribute('aria-modal','true')
+    box.style.maxHeight='85dvh';box.style.overflowY='auto'
+    const finish=()=>{version++;if(previewUrl)URL.revokeObjectURL(previewUrl);close();opener?.focus()}
+    mask.onclick=e=>{if(e.target===mask)finish()}
+    box.onkeydown=e=>{
+      if(e.key==='Escape'){e.preventDefault();finish()}
+      if(e.key==='Tab'){const items=[...box.querySelectorAll('button,input')].filter(el=>!el.disabled);const first=items[0],last=items.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}
+    }
+    body.innerHTML=`<div data-decoration-preview style="padding:28px;text-align:center"></div><p style="font-size:12px;color:var(--ink-l)">仅装扮当前${charList.includes(owner)?'角色':'马甲'}，保存后同步联系人与聊天。</p><div data-decoration-options style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px"><button type="button" class="btn-sub" data-decoration="">无挂件</button>${Object.entries(AVATAR_DECORATIONS).map(([id,item])=>`<button type="button" class="btn-sub" data-decoration="${id}" style="margin:0;padding:8px"><svg aria-hidden="true" viewBox="-5 -5 110 110" width="48" height="48">${item.art}</svg><span style="display:block">${item.name}</span></button>`).join('')}</div><label style="display:block;margin:14px 0;font-size:12px">上传透明挂件（PNG / WebP，最多 5MB）<input aria-label="上传透明挂件" type="file" accept="image/png,image/webp" style="display:block;width:100%;margin-top:8px"></label>${[['scale','大小',80,120,100],['x','水平位移',-8,8,0],['y','垂直位移',-8,8,0]].map(([key,label,min,max,val])=>`<label style="display:block;margin:12px 0;font-size:12px">${label} <output data-value="${key}"></output><input aria-label="${label}" data-range="${key}" type="range" min="${min}" max="${max}" value="${val}" style="display:block;width:100%"></label>`).join('')}<div role="alert" data-decoration-error style="font-size:12px;color:var(--rose-d);min-height:20px"></div><div style="display:flex;gap:10px"><button type="button" class="btn-sub" data-cancel style="flex:1">取消</button><button type="button" class="btn-main" data-save style="flex:1">保存装扮</button></div>`
+    const paint=()=>{
+      body.querySelector('[data-decoration-preview]').innerHTML=avatarEl({...owner,avatarDecoration:draft},88)
+      if(pending&&draft?.kind==='upload'){const image=body.querySelector('[data-decoration-preview] .avatar-decoration-image');if(image)image.src=previewUrl}
+      body.querySelectorAll('[data-decoration]').forEach(btn=>btn.setAttribute('aria-pressed',String((draft?.kind==='builtin'?draft.source:'')===btn.dataset.decoration&&!pending)))
+      body.querySelectorAll('[data-range]').forEach(input=>{const key=input.dataset.range;input.value=draft?.[key]??(key==='scale'?100:0);input.disabled=!draft;body.querySelector(`[data-value="${key}"]`).textContent=input.value+'%'})
+    }
+    body.querySelectorAll('[data-decoration]').forEach(btn=>btn.onclick=()=>{version++;pending=null;if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl='';draft=btn.dataset.decoration?normalizeAvatarDecoration({kind:'builtin',source:btn.dataset.decoration}):null;body.querySelector('[data-save]').disabled=false;paint()})
+    body.querySelectorAll('[data-range]').forEach(input=>input.oninput=()=>{draft=normalizeAvatarDecoration({...draft,[input.dataset.range]:Number(input.value)});paint()})
+    body.querySelector('input[type=file]').onchange=async e=>{
+      const file=e.target.files[0];if(!file)return
+      const ticket=++version,button=body.querySelector('[data-save]');button.disabled=true
+      body.querySelector('[data-decoration-error]').textContent=''
+      try{const blob=await decodeAvatarDecoration(file);if(ticket!==version||!body.isConnected)return;if(previewUrl)URL.revokeObjectURL(previewUrl);pending=blob;previewUrl=URL.createObjectURL(blob);draft=normalizeAvatarDecoration({kind:'upload',source:'img_pending'});paint()}
+      catch(error){if(ticket===version)body.querySelector('[data-decoration-error]').textContent=error.message}
+      finally{if(ticket===version)button.disabled=false;e.target.value=''}
+    }
+    body.querySelector('[data-cancel]').onclick=finish
+    body.querySelector('[data-save]').onclick=async()=>{
+      const button=body.querySelector('[data-save]');button.disabled=true
+      const previous=owner.avatarDecoration,ticket=++version
+      try{
+        let next=normalizeAvatarDecoration(draft)
+        if(pending&&next?.kind==='upload'){const source='img_'+uid();await imgDB.save(source,pending);next={...next,source}}
+        if(!body.isConnected||ticket!==version)return
+        owner.avatarDecoration=next;await save();finish();refresh()
+      }catch(error){owner.avatarDecoration=previous;body.querySelector('[data-decoration-error]').textContent='保存失败，请重试';button.disabled=false}
+    }
+    paint();body.querySelector('button').focus()
+  })
+}
 function avatarEl(src,size,icon){
+  if(src&&typeof src==='object'){
+    const decoration=normalizeAvatarDecoration(src.avatarDecoration),base=avatarEl(src.avatar,size,icon)
+    if(!decoration)return base
+    const id='dec_'+uid(),style=`position:absolute;pointer-events:none;left:${50+decoration.x}%;top:${50+decoration.y}%;width:${decoration.scale}%;height:${decoration.scale}%;transform:translate(-50%,-50%);object-fit:contain;max-width:none`
+    let layer
+    if(decoration.kind==='builtin')layer=`<svg aria-hidden="true" viewBox="0 0 100 100" style="${style};overflow:visible">${AVATAR_DECORATIONS[decoration.source].art}</svg>`
+    else{
+      layer=`<img id="${id}" class="avatar-decoration-image" alt="" aria-hidden="true" style="${style}">`
+      if(decoration.source!=='img_pending')setTimeout(async()=>{try{const url=await loadImage(decoration.source),el=document.getElementById(id);if(el&&url){el.onerror=()=>el.remove();el.src=url}}catch(e){}},0)
+    }
+    return `<div class="avatar-decorated" style="position:relative;width:${size}px;height:${size}px;flex-shrink:0;margin:0 auto;isolation:isolate">${base}${layer}</div>`
+  }
   const n=isN(),ic=n?'#c8a8d0':'var(--rose)'
   if(src){
     // 支持异步读取底层硬盘的图片
@@ -5146,7 +5426,7 @@ ${store.get('autoImageEnabled',false)
   return s + (st ? '\n\n' + st : '') + (stableOnly ? '' : liveCtx())
 }
 
-async function fetchModels(apiObj){
+async function fetchModels(apiObj,{throwOnError=false}={}){
   if(!apiObj||!apiObj.key)return[]
   try{
     let base = (apiObj.baseUrl||'').trim().replace(/\/+$/, '')
@@ -5163,21 +5443,26 @@ async function fetchModels(apiObj){
       headers = {'Authorization': 'Bearer ' + apiObj.key}
     }
 
-    let r = await fetch(url, { headers })
-    if(!r.ok && url.includes('/v1/models')){
+    let r
+    try{r=await fetch(url, { headers })}catch(e){throw new Error('网络或跨域请求失败，请检查地址、网络及服务商 CORS 配置。')}
+    if(!r.ok && url.includes('/v1/models') && url!==base+'/models'){
       r = await fetch(base + '/models', { headers }).catch(() => r)
     }
-    if(!r.ok) return []
-    const d = await r.json()
+    if(!r.ok) throw new Error('模型列表请求失败（HTTP '+r.status+'），请检查地址、密钥和服务商权限。')
+    let d
+    try{d=await r.json()}catch(e){throw new Error('模型列表响应不是有效 JSON，请检查 API 地址。')}
+    if(d?.error)throw new Error('服务商返回模型列表错误，请检查配置和服务商状态。')
     
-    let rawList = Array.isArray(d) ? d : (d.data || d.models || [])
+    let rawList = Array.isArray(d) ? d : (d?.data ?? d?.models)
+    if(!Array.isArray(rawList))throw new Error('模型列表响应格式无效，服务商需返回 data 或 models 数组。')
     const models = rawList.map(m => {
       if(typeof m === 'string') return m
       return m?.id || m?.name || m?.model || ''
-    }).filter(Boolean)
+    }).filter(m=>typeof m==='string'&&m.trim())
 
     return Array.from(new Set(models)).sort()
   }catch(e){
+    if(throwOnError)throw e
     return []
   }
 }
@@ -5243,9 +5528,10 @@ async function _personaAvatarB64(currentChar=C()){
   }
 }
 
-async function callAI(userMsgs){
+async function callAI(userMsgs, capturedCharacter=C()){
   const api=getApi();if(!api||!api.key)return'（没配置API，去设置添加）'
-  const c=C()
+  const c=capturedCharacter
+  const scope=captureMemoryScope(c.id)
   // 互动卡片检测
   const userMsgText=typeof userMsgs==='string'?userMsgs:userMsgs.join(' ')
   let cardPrompt=''
@@ -5280,7 +5566,7 @@ ${_fillCharUser(card.template||'',c)}
   // 🌟 读取用户设置的最大历史消息条数（默认 25 条，有长期记忆后不需要太多）
   const maxHistoryCount = store.get('maxHistoryCount', 25);
   // 只取已回复过的历史消息，不包含待回复的
-  const allMsgs=getMsgs()
+  const allMsgs=getMsgs(c.id)
   const repliedMsgs=allMsgs.filter(m=>m.from==='c'||(m.from==='u'&&m.replied))
   // 确保第一条开场白永远带【初始场景设定】强标记，AI不会当成无关普通消息
   const hist=repliedMsgs.slice(-maxHistoryCount).map((m,idx)=>{
@@ -5304,7 +5590,7 @@ ${_fillCharUser(card.template||'',c)}
   const _hh  = _now.getHours()
   const _tod = _hh<6?'凌晨':_hh<9?'早上':_hh<12?'上午':_hh<14?'中午':_hh<18?'下午':_hh<21?'晚上':'深夜'
   let _extra = `[当前时间：${_dt} ${_tod} ${_cur}]${stickers.length ? '\n[你的表情包列表：'+stickers.map(s=>s.meaning).join('、')+']' : ''}\n[禁止使用emoji符号]`
-  const _recentMsgs = getMsgs(activeCharId).slice(-30)
+  const _recentMsgs = getMsgs(c.id).slice(-30)
   for(let i=_recentMsgs.length-1;i>=0;i--){
     const rm = _recentMsgs[i]
     if(rm.text && (rm.text.includes('[语音通话]')||rm.text.includes('[视频通话]')||rm.text.includes('通话时长'))){
@@ -5336,13 +5622,14 @@ ${_fillCharUser(card.template||'',c)}
     if(_last3.trim().length > 5){
       let hits = []
       if(embApi.key){
-        hits = await searchMemoryByVector(activeCharId, _last3, 5)
+        hits = await boundedMemorySearch(searchMemoryByVector(c.id, _last3, 5, scope))
       }
       if(!hits||!hits.length){
-        hits = searchMemoryByKeyword(activeCharId, _last3, 5)
+        if(!scope.valid())return ''
+        hits = searchMemoryByKeyword(c.id, _last3, 5)
       }
       if(hits && hits.length){
-        _extra += '\n[向量记忆检索]\n' + hits.map(h => '· ' + (h.text||'')).join('\n')
+        _extra += '\n[向量记忆检索]\n' + hits.map(h => '· ' + boundedMemoryText(h.text,1200)).join('\n')
       }
     }
   }catch(e){ /* 静默失败，不影响正常聊天 */ }
@@ -5355,7 +5642,8 @@ ${_fillCharUser(card.template||'',c)}
   }
 
   // 注入用户头像图片
-  const _avB64=await _personaAvatarB64()
+  const _avB64=await _personaAvatarB64(c)
+  if(!scope.valid())return ''
   if(_avB64){
     for(let i=hist.length-1;i>=0;i--){
       if(hist[i].role==='user'){
@@ -5387,13 +5675,13 @@ ${_fillCharUser(card.template||'',c)}
     }
   }
 
-  const _sysText=sysPrompt()+cardPrompt+'\n\n再次强调：回复要符合角色性格，禁止使用emoji。'
+  const _sysText=sysPrompt(false,c,userMsgText)+cardPrompt+'\n\n再次强调：回复要符合角色性格，禁止使用emoji。'
   const r=await callLLM({
     system:_sysText,
     messages:hist,
     maxTokens
   })
-  return r.text
+  return scope.valid()?r.text:''
 }
 
 // TTS语音
@@ -6098,6 +6386,14 @@ const imgDB={
       const req=tx.objectStore('imgs').get(id)
       req.onsuccess=()=>resolve(req.result&&req.result.blob?req.result.blob:null)
       req.onerror=()=>resolve(null)
+    })
+  },
+  async getAll(){
+    const db=await imgDB.open()
+    return new Promise((resolve,reject)=>{
+      const request=db.transaction('imgs','readonly').objectStore('imgs').getAll()
+      request.onsuccess=()=>resolve(request.result)
+      request.onerror=()=>reject(request.error)
     })
   },
   async remove(id){
@@ -7024,6 +7320,15 @@ function _setPageTeardown(fn){
   }
 }
 function render(page){
+  const viewScope=JSON.stringify([store._realKey('globalMemory'),activeCharId,activePersonaId,_memKey(activeCharId),charList.find(c=>c.id===activeCharId)?.bindPersonaId])
+  if(_memoryViewScope&&(_memoryViewScope!==viewScope||(_curPage==='chat'&&page!=='chat'))){
+    for(const request of _chatRequestOwners.values()){
+      if(request.scope?.valid())request.cancel()
+      else request.active
+    }
+    _memoryScopeEpoch++
+  }
+  _memoryViewScope=viewScope
   // 每次渲染新页面时，往系统历史记录推入状态。
   // 同页重渲染（例如收到一条消息后 render('chat')）只替换当前条目，
   // 否则历史里会堆出一长串相同页面，返回键要按很多次才有反应。
@@ -7131,6 +7436,124 @@ function socialBottomBar(activeTab) {
 // ==========================================
 // 📱 社交整合：微聊列表页 (加号下拉菜单+搜索+马甲隔离+剧情记忆申请)
 // ==========================================
+function getContactGroups() {
+  const saved = store.get('contactGroups_' + activePersonaId, {});
+  const groups = [{id:'', name:'默认分组'}];
+  for (const g of Array.isArray(saved?.groups) ? saved.groups : []) {
+    if (g && typeof g.id === 'string' && g.id && typeof g.name === 'string' && !groups.some(x => x.id === g.id)) groups.push({id:g.id, name:g.name});
+  }
+  return {groups, collapsed:Array.isArray(saved?.collapsed) ? saved.collapsed.filter(id => groups.some(g => g.id === id)) : []};
+}
+function contactGroupId(character, groups = getContactGroups().groups) {
+  return groups.some(g => g.id === character.contactGroupId) ? character.contactGroupId : '';
+}
+function changeContactGroup(action, id, value) {
+  const state = getContactGroups();
+  const group = state.groups.find(g => g.id === id);
+  if (action === 'create' || action === 'rename') {
+    const name = String(value || '').trim();
+    if (!name || [...name].length > 20) throw new Error('分组名称须为 1 至 20 个字符');
+    if (state.groups.some(g => g.name === name && (action === 'create' || g.id !== id))) throw new Error('已有同名分组');
+    if (action === 'create') state.groups.push({id:uid(), name});
+    else {
+      if (!id || !group) throw new Error('默认分组或失效分组无法重命名');
+      group.name = name;
+    }
+  } else if (action === 'delete') {
+    if (!id || !group) throw new Error('默认分组或失效分组无法删除');
+    charList.forEach(c => {
+      if (c.bindPersonaId === activePersonaId && c.contactGroupId === id) delete c.contactGroupId;
+    });
+    saveCharList();
+    state.groups = state.groups.filter(g => g.id !== id);
+    state.collapsed = state.collapsed.filter(gid => gid !== id);
+  } else if (action === 'move') {
+    const character = getMyChars().find(c => c.id === id);
+    if (!character || !state.groups.some(g => g.id === value)) throw new Error('联系人或分组已失效');
+    if (value) character.contactGroupId = value;
+    else delete character.contactGroupId;
+    saveCharList();
+    return;
+  } else if (action === 'toggle') {
+    if (!group) throw new Error('分组已失效');
+    state.collapsed = state.collapsed.includes(id) ? state.collapsed.filter(gid => gid !== id) : [...state.collapsed, id];
+  } else throw new Error('未知分组操作');
+  store.set('contactGroups_' + activePersonaId, {groups:state.groups.filter(g => g.id), collapsed:state.collapsed});
+}
+function openContactGroups(onChange) {
+  const opener = document.activeElement;
+  const persona = activePersonaId, slot = _currentSlot;
+  showModal('管理联系人分组', (mb, close) => {
+    const mask = mb.closest('.modal-mask');
+    const finish = () => { close(); if (opener?.isConnected) opener.focus(); };
+    mask.onclick = e => { if (e.target === mask) finish(); };
+    mask.setAttribute('role', 'dialog');
+    mask.setAttribute('aria-modal', 'true');
+    mask.setAttribute('aria-label', '管理联系人分组');
+    mask.onkeydown = e => {
+      if (e.key === 'Escape') { e.preventDefault(); finish(); }
+      if (e.key === 'Tab') {
+        const controls = [...mb.querySelectorAll('button,input,select')];
+        const first = controls[0], last = controls[controls.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    };
+    let editing = null, deleting = null;
+    const draw = () => {
+      const {groups} = getContactGroups();
+      if (deleting) {
+        mb.innerHTML = '<p data-delete-message style="overflow-wrap:anywhere"></p><div role="alert" data-group-error></div><button type="button" class="btn-sub" data-delete-cancel>取消</button><button type="button" class="btn-sub" data-delete-confirm>确认删除分组</button>';
+        mb.querySelector('[data-delete-message]').textContent = '删除分组「' + deleting.name + '」？联系人将移回默认分组，聊天和记忆会保留。';
+        mb.querySelector('[data-delete-cancel]').onclick = () => { deleting = null; draw(); mb.querySelector('input').focus(); };
+        mb.querySelector('[data-delete-confirm]').onclick = () => {
+          if (persona !== activePersonaId || slot !== _currentSlot) { finish(); return; }
+          try { changeContactGroup('delete', deleting.id); deleting = null; editing = null; onChange(); draw(); mb.querySelector('input').focus(); }
+          catch (error) { mb.querySelector('[data-group-error]').textContent = error.message; }
+        };
+        mb.querySelector('[data-delete-cancel]').focus();
+        return;
+      }
+      mb.innerHTML = `<form data-group-form style="display:flex;gap:8px;flex-wrap:wrap"><input class="inp" aria-label="分组名称" placeholder="分组名称（最多20字）" style="flex:1;min-width:120px"><button class="btn-sub" type="submit">${editing === null ? '新建分组' : '保存名称'}</button></form><div data-group-error role="alert" style="color:var(--rose-d);font-size:12px"></div><div data-group-list></div><div style="font-size:12px;margin:12px 0;color:var(--ink-l)">联系人归属</div><div data-group-contacts></div><button type="button" class="btn-sub" data-group-close style="width:100%">完成</button>`;
+      const input = mb.querySelector('input');
+      input.value = groups.find(g => g.id === editing)?.name || '';
+      const run = (action, id, value) => {
+        if (persona !== activePersonaId || slot !== _currentSlot) { finish(); return false; }
+        try { changeContactGroup(action, id, value); onChange(); return true; }
+        catch (error) { mb.querySelector('[data-group-error]').textContent = error.message; return false; }
+      };
+      mb.querySelector('form').onsubmit = e => {
+        e.preventDefault();
+        if (run(editing === null ? 'create' : 'rename', editing, input.value)) { editing = null; draw(); mb.querySelector('input').focus(); }
+      };
+      groups.forEach(g => {
+        const row = ce('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:8px';
+        const name = ce('span'); name.textContent = g.name; name.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere'; row.appendChild(name);
+        if (g.id) for (const action of ['rename', 'delete']) {
+          const button = ce('button', 'btn-sub'); button.type = 'button'; button.textContent = action === 'rename' ? '重命名' : '删除';
+          button.onclick = () => {
+            if (action === 'rename') { editing = g.id; draw(); mb.querySelector('input').focus(); }
+            else { deleting = g; draw(); }
+          };
+          row.appendChild(button);
+        }
+        mb.querySelector('[data-group-list]').appendChild(row);
+      });
+      getMyChars().filter(c => !c.isDeleted).forEach(c => {
+        const row = ce('label'); row.style.cssText = 'display:flex;gap:8px;align-items:center;margin:8px 0';
+        const name = ce('span'); name.textContent = c.name; name.style.cssText = 'flex:1;min-width:0;overflow-wrap:anywhere';
+        const select = ce('select', 'inp'); select.style.cssText = 'width:50%;min-height:40px'; select.setAttribute('aria-label', c.name + '的分组');
+        groups.forEach(g => { const option = ce('option'); option.value = g.id; option.textContent = g.name; select.appendChild(option); });
+        select.value = contactGroupId(c, groups);
+        select.onchange = () => { if (!run('move', c.id, select.value)) select.value = contactGroupId(c); };
+        row.append(name, select); mb.querySelector('[data-group-contacts]').appendChild(row);
+      });
+      mb.querySelector('[data-group-close]').onclick = finish;
+    };
+    draw(); mb.querySelector('input').focus();
+  });
+}
 pages.msglist = () => {
   const n = isN();
   const p = ce('div', 'page');
@@ -7170,6 +7593,13 @@ pages.msglist = () => {
   Object.assign(searchBar.style, { flexShrink: '0', padding: '10px 16px', display: 'none', background: n?'rgba(0,0,0,.2)':'rgba(255,255,255,.5)' });
   searchBar.innerHTML = `<input type="text" id="_msginp" class="inp" placeholder="搜索联系人..." style="width:100%; padding:8px 16px; border-radius:16px; background:${n?'rgba(255,255,255,.1)':'#fff'}; border:1px solid ${n?'rgba(255,255,255,.1)':'rgba(232,160,180,.2)'}; outline:none">`;
   p.appendChild(searchBar);
+
+  const groupManager = ce('button', 'btn-sub');
+  groupManager.type = 'button';
+  groupManager.textContent = '管理分组';
+  groupManager.style.cssText = 'align-self:flex-end;margin:8px 16px 0;min-height:40px';
+  groupManager.onclick = () => openContactGroups(() => renderList(searchBar.querySelector('input').value.trim()));
+  p.appendChild(groupManager);
 
   const body = ce('div');
   Object.assign(body.style, { flex: '1', overflowY: 'auto', padding: '12px 16px' });
@@ -7243,15 +7673,20 @@ ${msgs || '无'}
 
     if (!chars.length && !filterText && pendingReqs.length === 0) {
       html += `<div style="text-align:center;color:var(--ink-l);font-size:12px;padding:40px 0;line-height:2">列表空空如也</div>`;
-    } else {
-      html += chars.map(c => {
+    }
+      const groupState = getContactGroups();
+      html += groupState.groups.map((group, groupIndex) => {
+        const members = chars.filter(c => contactGroupId(c, groupState.groups) === group.id);
+        if (filterText && !members.length) return '';
+        const expanded = !!filterText || !groupState.collapsed.includes(group.id);
+        return `<section><button type="button" class="_contact_group btn-sub" data-group-index="${groupIndex}" aria-expanded="${expanded}" style="display:flex;align-items:center;gap:8px;width:100%;text-align:left;min-height:44px;margin:0 0 8px;overflow-wrap:anywhere"><span aria-hidden="true">${expanded ? '−' : '+'}</span><span style="flex:1;min-width:0">${escHtml(group.name)}</span><span>${members.length}</span></button>` + (expanded ? members.map(c => {
         const msgs = getMsgs(c.id);
         const lastMsg = msgs[msgs.length - 1];
         const unreadCount = msgs.filter(m => m.from === 'c' && !m.read).length;
         return `
           <div class="list-item _msgenter" data-id="${c.id}" style="cursor:pointer; padding:12px; margin-bottom:8px; border-radius:16px; background:${n?'rgba(255,255,255,.03)':'rgba(255,255,255,.5)'}; border:1px solid ${n?'rgba(255,255,255,.05)':'rgba(255,255,255,.8)'}; display:flex; align-items:center;">
             <div style="flex-shrink:0; position:relative">
-              ${avatarEl(c.avatar, 48)}
+              ${avatarEl(c, 48)}
               ${unreadCount > 0 ? `<div style="position:absolute; top:-2px; right:-2px; min-width:18px; height:18px; padding:0 4px; background:#ff4444; border-radius:9px; border:2px solid ${n?'#2a2035':'#fff'}; display:flex; align-items:center; justify-content:center; font-size:10px; color:#fff; font-weight:bold">${unreadCount}</div>` : ''}
             </div>
             <div style="flex:1; min-width:0; margin-left:12px">
@@ -7262,9 +7697,17 @@ ${msgs || '无'}
               <div style="font-size:12px; color:${n?'#a898b8':'var(--ink-l)'}; margin-top:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${lastMsg?escHtml(_chatPreview(lastMsg.text,40)):escHtml(c.status)}</div>
             </div>
           </div>`;
+      }).join('') : '') + '</section>';
       }).join('');
-    }
     body.innerHTML = html;
+    body.querySelectorAll('._contact_group').forEach(button => {
+      button.onclick = () => {
+        const index = Number(button.dataset.groupIndex);
+        changeContactGroup('toggle', groupState.groups[index].id);
+        renderList(filterText);
+        body.querySelectorAll('._contact_group').forEach(next => { if (next.dataset.groupIndex === String(index)) next.focus(); });
+      };
+    });
     body.querySelectorAll('._msgenter').forEach(el => { el.onclick = () => { activeCharId = el.dataset.id; saveCharList(); render('chat'); } });
     const nfBtn = body.querySelector('#_newfriends');
     if(nfBtn) nfBtn.onclick = () => window.openNewFriends();
@@ -7447,7 +7890,7 @@ window.openNewFriends = () => {
       const rCount = store.get('rejectCount_' + c.id, 0);
       return `
       <div style="display:flex; align-items:center; gap:12px; padding:12px; border-bottom:1px solid rgba(0,0,0,.05)">
-        ${avatarEl(c.avatar, 46)}
+        ${avatarEl(c, 46)}
         <div style="flex:1; min-width:0">
           <div style="font-size:15px; font-weight:500; color:var(--ink)">${escHtml(c.name)} ${rCount>0?`<span style="font-size:9px;color:#ff4444;font-weight:normal">(第${rCount+1}次申请)</span>`:''}</div>
           <div style="font-size:12px; color:var(--ink-l); margin-top:4px; font-style:italic">"${escHtml(reqMsg)}"</div>
@@ -10424,6 +10867,7 @@ let _selected=new Set()
 // 🔮 智能心声与动态状态引擎 (赋予AI拉黑权限版)
 // ==========================================
 window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
+    const memoryScope=captureMemoryScope(c.id);
     // Ignore retired fields in native status replies. Custom cards keep their own fields.
     const dropLegacyStatus = text => {
       if(/<\/?(?:status|ztl|plot|StatusBar|novel_status|div|style|html|details)\b|```/i.test(text)) return text;
@@ -10586,10 +11030,10 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       }
     })().catch(()=>null);
     const semanticSearch = memoryQuery.length>5&&embApi.key
-      ? searchMemoryByVector(c.id,memoryQuery.slice(0,500),5) : [];
-    // Both chat modes keep whichever optional inputs are ready at the shared deadline.
+      ? boundedMemorySearch(searchMemoryByVector(c.id,memoryQuery,5,memoryScope)) : [];
+    // Avatar preparation has its own deadline; retrieval retains its four-second budget.
     const prepared = [];
-    const preparation = Promise.all([personaAvatar, characterAvatar, semanticSearch].map((task,index)=>
+    const preparation = Promise.all([personaAvatar, characterAvatar].map((task,index)=>
       Promise.resolve(task).then(value=>{prepared[index]=value},()=>{})));
     {
       let timer;
@@ -10597,9 +11041,12 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       finally { clearTimeout(timer); }
     }
     if(requestOptions.signal?.aborted) return {text:'', thoughts:'', err:'请求已取消'};
-    const [_avB64, _charAvUrl, semantic=[]] = prepared;
+    const semantic=await semanticSearch;
+    if(!memoryScope.valid()) return {text:'',thoughts:'',err:'请求已取消'};
+    const [_avB64, _charAvUrl] = prepared;
     // A user attachment is part of the message, not optional context.
     const _chatImgB64 = await chatImage;
+    if(!memoryScope.valid()) return {text:'',thoughts:'',err:'请求已取消'};
     if(requestOptions.signal?.aborted) return {text:'', thoughts:'', err:'请求已取消'};
     if(_imgMsg&&!_chatImgB64) return {text:'', thoughts:'', err:'聊天图片读取失败，请重新发送图片'};
 
@@ -10613,7 +11060,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     // 服务商的前缀缓存（DeepSeek/OpenAI/Claude）才能命中整段历史。
     const keywords=memoryQuery ? searchMemoryByKeyword(c.id,memoryQuery.slice(0,500),5) : [];
     const recalled=[...new Map([...semantic,...keywords].map(e=>[e.text,e])).values()].slice(0,5);
-    const memoryContext=recalled.length ? '\n\n【与当前话题相关的过往记忆】\n'+recalled.map(e=>'· '+e.text).join('\n') : '';
+    const memoryContext=recalled.length ? '\n\n【与当前话题相关的过往记忆】\n'+boundedMemoryText(recalled.map(e=>'· '+boundedMemoryText(e.text,1200)).join('\n'),6000) : '';
     const _uText = (userMsgStr || '（用户发送了一张图片）') + _promptAdd + forcedTag + _jbText + liveCtx(c) + memoryContext + (checkup ? _checkupReplyPrompt(checkup) : '');
     if(_avB64 || _charAvUrl || _chatImgB64){
       const _parts = [];
@@ -10654,6 +11101,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
             const storyForcedTag = '\n\n（【系统强制指令】当前是线下小说剧情模式。本次回复只需要输出小说剧情正文和状态栏（严格按照世界书中定义的状态栏格式），绝对禁止输出任何HTML代码、<div>、<style>标签。互动卡片将由另一次独立调用生成，你不需要管。）';
 
       r = await callLLM({ system: sys + storyForcedTag, messages: hist, maxTokens: 8192, onChunk:reportChunk, signal:requestOptions.signal });
+      if(!memoryScope.valid()||requestOptions.signal?.aborted)return {text:'',thoughts:'',err:'请求已取消'};
       if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text };
       // 第二次调用：只生成卡片HTML
       const cardR = await callLLM({ system: cardPrompt + '\n\n（角色背景仅作填充参考）\n' + sys, messages: hist, maxTokens: 4000, signal:requestOptions.signal });
@@ -10669,6 +11117,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text };
     }
 
+    if(!memoryScope.valid()||requestOptions.signal?.aborted)return {text:'',thoughts:'',err:'请求已取消'};
     let text = r.text;
         // 删除AI生成的空 details 卡片，避免只显示一个番外标题
     text = text.replace(
@@ -11064,7 +11513,7 @@ else{p.style.background=bgNow()}
   top.innerHTML=`
     <div id="_chatback" style="padding:6px;cursor:pointer;flex-shrink:0">${I.back(n?'#c8a8d0':'var(--rose-d)')}</div>
     <div id="_charswitcher" style="display:flex;align-items:center;gap:10px;flex:1;min-width:0;cursor:pointer;overflow:hidden">
-      <div style="flex-shrink:0">${avatarEl(c.avatar,40)}</div>
+      <div style="flex-shrink:0">${avatarEl(c,40)}</div>
       <div style="flex:1;min-width:0;overflow:hidden">
         <div style="font-size:14px;font-weight:500;color:${n?'#f0e0f0':'var(--ink)'};letter-spacing:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(c.name)}</div>
         <div style="
@@ -11251,10 +11700,10 @@ const radius=bubbleVisual.borderRadius
 
       const avatarHtml=isU
   ?`<div style="flex:0 0 30px;width:30px;height:30px">
-      ${avatarEl(P().avatar,30)}
+      ${avatarEl(P(),30)}
     </div>`
   :`<div style="flex:0 0 30px;width:30px;height:30px">
-      ${avatarEl(c.avatar,30)}
+      ${avatarEl(c,30)}
     </div>`
 
       const toolsHtml=!isU?`
@@ -13313,7 +13762,7 @@ txt = '\u2063BLMX_RENDERED\u2063';
       if(!_msgIsOffline(m)){
         if(_cardIframeHtml)row.style.padding='0'
         bubbleRow.innerHTML = `
-          <div style="flex:0 0 auto">${avatarEl(isU?P().avatar:c.avatar,30)}</div>
+          <div style="flex:0 0 auto">${avatarEl(isU?P():c,30)}</div>
           <div style="${_cardIframeHtml?'flex:1;max-width:calc(100% - 38px)':'flex:0 1 auto;max-width:88%'};min-width:0;display:flex;flex-direction:column;gap:2px">
 ${bubbleContent}${toolsHtml}</div>
         `
@@ -14110,6 +14559,8 @@ mb.querySelector('#_mm_export_save').onclick = async () => {
   const msgs = getMsgs(c.id);
   const mem = getCharMemory(c.id);
   const charClone = JSON.parse(JSON.stringify(c));
+  try{charClone.avatarDecoration=await exportAvatarDecoration(c.avatarDecoration)}
+  catch(error){btn.style.opacity='1';alert('挂件导出失败，请检查图片后重试');return}
   
   // 核心：把头像从本地硬盘提取成 Base64，让存档跨设备可用
   if (charClone.avatar && charClone.avatar.startsWith('img_')) {
@@ -14209,6 +14660,7 @@ mb.querySelector('#_mm_import_save').onclick = () => {
       }
       
       if(confirm(`读取到「${data.charName || '未知'}」的存档数据！\n\n点击【确定】将覆盖当前角色的人设、记忆和聊天记录！\n（此操作不可逆，原数据将被替换）`)) {
+        const importedDecoration = data.character ? await importAvatarDecoration(data.character.avatarDecoration) : null;
         
         // 1. 恢复聊天记录
         if (data.messages) saveMsgs(c.id, data.messages);
@@ -14239,6 +14691,7 @@ mb.querySelector('#_mm_import_save').onclick = () => {
           c.voiceId = impC.voiceId || c.voiceId;
           if (impC.stats) c.stats = impC.stats;
           if (impC.avatar) c.avatar = impC.avatar;
+          c.avatarDecoration = importedDecoration;
           
           saveCharList();
         }
@@ -14421,8 +14874,10 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
       mb.querySelector('#_mm_memory').onclick=()=>{
   close()
   const mem=getCharMemory(c.id)
+  const panelScope=captureMemoryScope(c.id)
   showModal(c.name+'的记忆',(mb2,close2)=>{
     const renderMemPanel=()=>{
+      if(!panelScope.valid()){close2();return}
       const history=getMemoryHistory(c.id)
       mb2.innerHTML=`
         <div class="card">
@@ -14456,8 +14911,9 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
         </div>
         <div class="card">
           <div class="card-t">智能记忆检索</div>
-          <div style="font-size:10px;color:var(--ink-l);line-height:1.7">聊天时会自动从上面所有关键事件里，找出跟当前话题最相关的几条塞进对话，而不是只用最近几条。纯本地运行，不消耗额度，自动生效无需设置。</div>
+          <div style="font-size:10px;color:var(--ink-l);line-height:1.7">关键词检索在本地免费运行。配置向量 API 后，向量检索会产生服务商费用，失败时继续使用关键词结果。</div>
         </div>
+        <div class="card" id="_vectorindex"></div>
         <div class="btn-sub" id="_clearmem" style="margin-top:12px;color:#c47a7a">清除全部记忆</div>
         <div class="btn-sub" id="_forcesumm" style="margin-top:8px">立即提炼记忆</div>
         <div style="font-size:10px;color:var(--ink-l);text-align:center;margin-top:12px;line-height:1.8">提炼会读取新关键事件；手动提炼还会参考尚未关联记忆的近期聊天。</div>
@@ -14473,6 +14929,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
           <div id="_historyprogress" role="status" style="font-size:11px;line-height:1.8;margin-top:8px">自动分批读取所选记录，会调用记忆 API；请保持页面打开。全部成功后保存，原有记忆会合并保留。</div>
         </div>
       `
+      mountVectorIndexPanel(mb2.querySelector('#_vectorindex'),c.id)
       mb2.querySelector('#_historysumm').onclick=async()=>{
         const btn=mb2.querySelector('#_historysumm'), scope=mb2.querySelector('#_historyscope'), progress=mb2.querySelector('#_historyprogress')
         btn.disabled=true;scope.disabled=true
@@ -14490,6 +14947,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
         mb2.querySelector('#_editmem').style.display='none'
       }
       mb2.querySelector('#_memsave').onclick=()=>{
+        if(!panelScope.valid()){close2();return}
         mem.summary=mem.manualSummary=mb2.querySelector('#_memtarea').value.trim()
         mem._deleteRevision=(mem._deleteRevision||0)+1
         mem.lastUpdate=Date.now()
@@ -14504,6 +14962,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
       }
       mb2.querySelectorAll('._delevt').forEach(el=>{
         el.onclick=()=>{
+          if(!panelScope.valid()){close2();return}
           const idx=parseInt(el.dataset.i)
           if(idx>=0&&idx<mem.keyEvents.length){
             mem.keyEvents.splice(idx,1)
@@ -14515,6 +14974,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
       })
       mb2.querySelector('#_clearmem').onclick=()=>{
         showNiceConfirm('确定清除这个角色的所有记忆？',()=>{
+          if(!panelScope.valid()){close2();return}
           delete globalMemory[_memKey(c.id)]
           saveGlobalMemory()
           close2()
@@ -14545,6 +15005,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
       }})
       mb2.querySelectorAll('._mtcancel').forEach(el=>{ el.onclick=()=>renderMemPanel() })
       mb2.querySelectorAll('._mtsave').forEach(el=>{ el.onclick=()=>{
+        if(!panelScope.valid()){close2();return}
         const cat=el.dataset.cat
         const ta=mb2.querySelector(`._mtta[data-cat="${cat}"]`)
         const arr=[]
@@ -14951,6 +15412,7 @@ const wBtn = e.target.closest('._uwithdraw');
       return;
     }
     function _doWithdraw(idx){
+      const actionScope=captureMemoryScope(c.id);
       const _cId=(c&&c.id)?c.id:activeCharId;
       const arr = getMsgs(_cId);
       arr.splice(idx, 1);
@@ -14960,6 +15422,7 @@ const wBtn = e.target.closest('._uwithdraw');
       // 30%概率 AI 抓包吐槽
       if(Math.random() < 0.3) {
         setTimeout(async () => {
+           if(!actionScope.valid())return;
            // 换用高级回复通道，支持更新状态和读心
            const dirPrompt = `（系统指令：我刚刚偷偷撤回了一条消息。请你立刻发一两句话吐槽我（比如"我都看见了"或者"撤回了什么？"），符合你的性格，不要加emoji。直接像真人发微信一样开始说话。）`;
            const aiRes = await window.getSmartChatReply(dirPrompt, c);
@@ -14983,6 +15446,7 @@ const wBtn = e.target.closest('._uwithdraw');
     // 拍一拍
     const paiBtn = e.target.closest('._paiyipai');
     if(paiBtn) {
+      const actionScope=captureMemoryScope(c.id);
       const _cId=(c&&c.id)?c.id:activeCharId;
       const cSuffix = c.patSuffix ? `的"${c.patSuffix}"` : '';
       const patText = `你拍了拍 "${paiBtn.dataset.name}" ${cSuffix}`;
@@ -14991,6 +15455,7 @@ const wBtn = e.target.closest('._uwithdraw');
       saveMsgs(_cId, arr); render('chat');
       
       setTimeout(async () => {
+         if(!actionScope.valid())return;
          const dirPrompt = `（系统指令：我刚刚在聊天里${patText}。请用一两句短话反应被戳的感觉（可以是娇羞、傲娇、反撩）。像真人聊天，严禁emoji。如果你想反击拍一拍我，请在回复的最后加上 [拍一拍] ！）`;
          const aiRes = await window.getSmartChatReply(dirPrompt, c);
          if(aiRes && aiRes.err){ _aiShowErr(aiRes.err,'回复生成失败'); return; }
@@ -15240,6 +15705,7 @@ ${ctxMsgs}
       try{
 
        removeChatMessages(c,arr,arr.slice(roundStart,roundEnd+1).filter(m=>!m.isSystem));
+       request.scope=captureMemoryScope(targetCharId);
       
       render('chat');
       await new Promise(r=>setTimeout(r, 200));
@@ -15336,7 +15802,7 @@ let bubbleStyle = isOnlySticker
         const _editIdx = getMsgs().length - 1
     row.innerHTML=`
       <div style="display:flex;align-items:flex-start;gap:8px;flex-direction:row-reverse">
-        <div style="flex-shrink:0">${avatarEl(P().avatar,30,I.mirror(n?'#c8a8d0':'var(--rose)',14))}</div>
+        <div style="flex-shrink:0">${avatarEl(P(),30,I.mirror(n?'#c8a8d0':'var(--rose)',14))}</div>
         <div style="max-width:78%;display:flex;flex-direction:column">
                 <div class="${isOnlySticker?'':'_bubble _bubble-self'}" style="font-size:13px; color:${bubbleVisual.color}; line-height:1.8; ${bubbleStyle}">
 
@@ -15358,7 +15824,7 @@ let bubbleStyle = isOnlySticker
     const tp=ce('div');tp.id='_typing'
     tp.style.cssText='display:flex;align-items:flex-end;gap:8px;animation:fadeIn .3s'
     tp.innerHTML=`
-      <div style="flex-shrink:0">${avatarEl(c.avatar,32)}</div>
+      <div style="flex-shrink:0">${avatarEl(c,32)}</div>
       <div style="padding:10px 14px;border-radius:18px 18px 18px 4px;background:${n?'rgba(255,255,255,.06)':'rgba(255,255,255,.66)'};font-size:13px;color:var(--ink-l)">
         <span style="animation:typing 1.2s infinite">·</span>
         <span style="animation:typing 1.2s .2s infinite">·</span>
@@ -18245,7 +18711,8 @@ pages.charedit=()=>{
 
   body.innerHTML=`
     <div style="text-align:center;margin-bottom:16px">
-      <div id="_cavatar" style="cursor:pointer;display:inline-block">${avatarEl(c.avatar,80)}</div>
+      <div id="_cavatar" style="cursor:pointer;display:inline-block">${avatarEl(c,80)}</div>
+      <div><button type="button" class="btn-sub" id="_cdecoration">头像装扮</button></div>
       <div style="font-size:10px;color:var(--ink-l);margin-top:6px;font-style:italic">点击更换头像</div>
     </div>
 
@@ -18331,6 +18798,7 @@ pages.charedit=()=>{
   p.appendChild(body);app.appendChild(p)
 
   body.querySelector('#_cavatar').onclick=()=>{pickAvatar(c,'avatar',()=>{saveCharList();render('charedit')})}
+  body.querySelector('#_cdecoration').onclick=()=>openAvatarDecoration(c,saveCharList,()=>{body.querySelector('#_cavatar').innerHTML=avatarEl(c,80)})
 
   // 生图参考图
   const cRefThumb=body.querySelector('#_crefthumb')
@@ -18483,7 +18951,7 @@ pages.personas=()=>{
     const active=q.id===activePersonaId
     html+=`
       <div class="list-item _pi" data-id="${q.id}" style="${active?'border:1.5px solid var(--lav);background:rgba(196,186,212,.1)':''}">
-        <div style="flex-shrink:0">${avatarEl(q.avatar,44,I.mirror(active?'var(--lav)':'var(--ink-l)',20))}</div>
+        <div style="flex-shrink:0">${avatarEl(q,44,I.mirror(active?'var(--lav)':'var(--ink-l)',20))}</div>
         <div style="flex:1;min-width:0">
           <div style="font-size:14px;color:var(--ink);font-weight:500">
             ${escHtml(q.name||'未命名')}
@@ -18666,7 +19134,8 @@ pages.personaedit=()=>{
   const body=ce('div');Object.assign(body.style,{flex:'1',overflowY:'auto',padding:'16px'})
   body.innerHTML=`
     <div style="text-align:center;margin-bottom:16px">
-      <div id="_pavatar_preview" style="display:inline-block">${avatarEl(q.avatar,72,I.mirror('var(--lav)',32))}</div>
+      <div id="_pavatar_preview" style="display:inline-block">${avatarEl(q,72,I.mirror('var(--lav)',32))}</div>
+      <div><button type="button" class="btn-sub" id="_pdecoration">头像装扮</button></div>
       <div class="card" style="margin-top:10px;text-align:left"><div class="card-t">头像链接</div><input class="inp" id="_pavatarurl" value="${escHtml((q.avatar&&!q.avatar.startsWith('img_'))?q.avatar:'')}" placeholder="粘贴图片URL，例如 https://..."></div>
     </div>
 
@@ -18704,6 +19173,7 @@ pages.personaedit=()=>{
     <div class="btn-main" id="_psave" style="margin-top:12px">保存马甲</div>
   `
   p.appendChild(body);app.appendChild(p)
+    body.querySelector('#_pdecoration').onclick=()=>openAvatarDecoration(q,savePersonaList,()=>{body.querySelector('#_pavatar_preview').innerHTML=avatarEl(q,72,I.mirror('var(--lav)',32))})
     const refThumb=body.querySelector('#_prefthumb')
     const refInput=body.querySelector('#_preffile')
     const refDel=body.querySelector('#_prefr')
@@ -18772,12 +19242,11 @@ pages.personaedit=()=>{
       const url=body.querySelector('#_pavatarurl').value.trim()
       const preview=body.querySelector('#_pavatar_preview')
       if(url){
-        preview.innerHTML=`<div style="width:72px;height:72px;border-radius:50%;border:2px solid var(--rose);background:url('${url.replace(/'/g,"\\'")}') center/cover;margin:0 auto"></div>`
         q.avatar=url
       }else{
-        preview.innerHTML=avatarEl('',72,I.mirror('var(--lav)',32))
         q.avatar=''
       }
+      preview.innerHTML=avatarEl(q,72,I.mirror('var(--lav)',32))
     }
   body.querySelector('#_psave').onclick=()=>{
     const name=body.querySelector('#_pn').value.trim()
@@ -22913,6 +23382,8 @@ pages.settings=()=>{
     <div style="margin-bottom:8px">
       <div style="font-size:11px;color:var(--ink-l);margin-bottom:3px">模型</div>
       <input class="inp" id="_emb_model" value="${escHtml(embApi.model||'text-embedding-3-small')}" placeholder="text-embedding-3-small" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.7);border:1px solid rgba(232,160,180,.15)">
+      <button type="button" class="btn-sub" id="_emb_fetch" style="margin-top:8px">拉取模型</button>
+      <div id="_emb_models" role="status" style="font-size:11px;line-height:1.8;margin-top:8px"></div>
     </div>
     <div class="btn-sub" id="_emb_save" style="font-size:12px;padding:8px;border-radius:14px">保存 Embedding 配置</div>
     <div style="font-size:10px;color:var(--ink-l);margin-top:6px">当前：${embApi.key?'已配置 / '+escHtml(embApi.model||'text-embedding-3-small'):'未配置'}</div>
@@ -23059,6 +23530,25 @@ pages.settings=()=>{
       saveImgApiList();store.set('imgApi',imgApi);render('settings')
     }
   })
+  if($('#_emb_fetch')) $('#_emb_fetch').onclick=async()=>{
+    const button=$('#_emb_fetch'),output=$('#_emb_models'),input=$('#_emb_model')
+    const key=$('#_emb_key').value.trim()
+    if(!key){output.textContent='请填写 Embedding API Key；也可手动输入模型 ID。';return}
+    button.disabled=true;output.textContent='正在拉取模型...'
+    try{
+      const models=await fetchModels({provider:'openai',baseUrl:$('#_emb_base').value.trim(),key},{throwOnError:true})
+      if(!models.length){output.textContent='未获取到模型，请确认服务商支持模型列表；也可手动输入模型 ID。';return}
+      output.textContent='请选择支持 Embedding 的模型，选择后请保存配置；也可手动输入模型 ID。'
+      const select=ce('select','inp'),placeholder=ce('option')
+      select.setAttribute('aria-label','选择 Embedding 模型')
+      placeholder.value='';placeholder.textContent='选择模型';select.appendChild(placeholder)
+      for(const model of models){const option=ce('option');option.value=model;option.textContent=model;select.appendChild(option)}
+      select.onchange=()=>{if(select.value)input.value=select.value}
+      output.appendChild(select)
+    }catch(e){
+      output.textContent=(e instanceof TypeError?'网络或跨域请求失败，请检查地址、网络及服务商 CORS 配置。':e.message||'网络请求失败。')+' 也可手动输入模型 ID。'
+    }finally{button.disabled=false}
+  }
   if($('#_emb_save')) $('#_emb_save').onclick=()=>{
     embApi.baseUrl=$('#_emb_base').value.trim()
     embApi.key=$('#_emb_key').value.trim()
@@ -29423,9 +29913,9 @@ function openTtsApiEditor(){
         <div class="card"><div class="card-t">Group ID</div><input class="inp" id="_tmgroup" value="${escHtml(cur.groupId||'')}" placeholder="你的GroupId">
           <div style="font-size:10px;color:var(--ink-l);margin-top:4px;line-height:1.7">在MiniMax开放平台 → 账户信息里找到</div>
         </div>
-        <div class="card"><div class="card-t">模型</div><input class="inp" id="_tmmodel" value="${escHtml(cur.model||'speech-02-hd')}" placeholder="speech-02-hd">
+        <div class="card"><div class="card-t">模型</div><input class="inp" id="_tmmodel" value="${escHtml(cur.provider==='minimax'?(cur.model||'speech-02-hd'):'speech-02-hd')}" placeholder="speech-02-hd">
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
-            ${['speech-02-hd','speech-02','speech-01-hd','speech-01'].map(v=>`<div class="_mmmodel" data-v="${v}" style="padding:5px 10px;border-radius:10px;background:rgba(245,213,222,.3);font-size:11px;cursor:pointer">${v}</div>`).join('')}
+            ${['speech-2.8-hd','speech-2.8-turbo','speech-2.6-hd','speech-2.6-turbo','speech-02-hd','speech-02-turbo','speech-01-hd','speech-01-turbo'].map(v=>`<div class="_mmmodel" data-v="${v}" style="padding:5px 10px;border-radius:10px;background:rgba(245,213,222,.3);font-size:11px;cursor:pointer">${v}</div>`).join('')}
           </div>
         </div>
         <div class="card">
@@ -29824,6 +30314,10 @@ function reloadAllSlotData(){
 async function switchSlot(slotId){
   const meta = getSavesMeta();
   if(!meta.list.find(s=>s.id===slotId)) return false;
+  if(_currentSlot!==slotId){
+    for(const request of _chatRequestOwners.values())request.cancel()
+    _memoryScopeEpoch++
+  }
   if(_currentSlot!==slotId)cancelGroupInvitesForSlot(_currentSlot)
   _currentSlot = slotId;
   store.setRaw('_currentSlot', slotId);
@@ -29862,6 +30356,10 @@ async function deleteSlot(slotId){
   if(meta.list.length<=1) return false; // 至少留一个
   const idx = meta.list.findIndex(s=>s.id===slotId);
   if(idx<0) return false;
+  if(_currentSlot===slotId){
+    for(const request of _chatRequestOwners.values())request.cancel()
+    _memoryScopeEpoch++
+  }
   cancelGroupInvitesForSlot(slotId)
   meta.list.splice(idx,1);
   saveSavesMeta(meta);
@@ -30792,7 +31290,7 @@ async function exportAllData(){
     // 3. 核心突破：将 imgDB 里的所有本地头像/图片一起打包导出！
     data['_exported_images'] = {};
     try {
-      if(window.imgDB && imgDB.getAll){
+      if(imgDB.getAll){
         const allImgs = await imgDB.getAll();
         for(const item of allImgs){
           if(item && item.id && item.blob){
@@ -30871,7 +31369,7 @@ function importAllData(){
       const data=JSON.parse(txt); let c=0;
 
       // 1. 恢复本地头像图片库到 imgDB
-      if(data['_exported_images'] && window.imgDB && imgDB.save){
+      if(data['_exported_images'] && imgDB.save){
         const imgs = data['_exported_images'];
         for(const imgId of Object.keys(imgs)){
           try {

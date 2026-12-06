@@ -80,7 +80,7 @@ test('online prompts keep their existing length behavior', () => {
 
 test('length guidance adds no model call or retry and preserves existing token budgets', () => {
   const start = html.indexOf('// 卡片模式给足 token', html.indexOf('window.getSmartChatReply'));
-  const end = html.indexOf('\n\n    let text = r.text;', start);
+  const end = html.indexOf('    let text = r.text;', start);
   const dispatch = html.slice(start, end);
 
   assert.equal((dispatch.match(/callLLM\(/g) || []).length, 3, 'the dispatch retains one normal call and the existing two-call card flow');
