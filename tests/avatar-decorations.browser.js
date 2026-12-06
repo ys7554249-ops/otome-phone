@@ -8,7 +8,7 @@ const {chromium}=require('/usr/local/lib/node_modules/playwright');
     const context=await browser.newContext({serviceWorkers:'block',viewport:{width:320,height:700}});
     await context.route('**/*',route=>{
       const url=new URL(route.request().url());
-      if(url.origin==='http://decorations.test'&&['/','/skin-plum.css','/icon.svg','/manifest.json'].includes(url.pathname))return route.fulfill({body:fs.readFileSync(path.join(__dirname,'..',url.pathname==='/'?'index.html':url.pathname)),contentType:url.pathname==='/'?'text/html':url.pathname.endsWith('.css')?'text/css':'text/plain'});
+      if(url.origin==='http://decorations.test'&&['/','/skin-plum.css','/desktop-css.js','/desktop-widgets.css','/desktop-widgets.js','/desktop-studio.js','/icon.svg','/manifest.json'].includes(url.pathname))return route.fulfill({body:fs.readFileSync(path.join(__dirname,'..',url.pathname==='/'?'index.html':url.pathname)),contentType:url.pathname==='/'?'text/html':url.pathname.endsWith('.css')?'text/css':url.pathname.endsWith('.js')?'text/javascript':'text/plain'});
       return route.abort();
     });
     const page=await context.newPage();

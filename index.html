@@ -12,6 +12,10 @@
 <meta name="theme-color" content="#fef8f4">
 <link rel="apple-touch-icon" href="https://s1.oururl.cn/autoupload/b7nhj/20260918/lNO0/1080X1016/mmexport1789724191807..jpg">
 <link rel="manifest" href="./manifest.json">
+<link rel="stylesheet" href="./desktop-widgets.css?v=20261206-studio-3">
+<script src="./desktop-css.js?v=20261206-remove-1"></script>
+<script src="./desktop-widgets.js?v=20261206-studio-3"></script>
+<script src="./desktop-studio.js?v=20261206-studio-3"></script>
 <script>
 if('serviceWorker' in navigator){
   // 先试探 sw.js 是否存在，存在才注册（兼容不支持PWA的平台）
@@ -7947,7 +7951,14 @@ window.openNewFriends = () => {
     });
   });
 };
-pages.home=(preview=false)=>{
+function editDesktopLayout(){
+  openDesktopStudio({store,dataDB,imgDB,loadImage,getRoles:getMyChars,home:(draft,layout)=>pages.home(true,draft,layout),app,uid,render,onApplied:page=>{
+    _homeScreen=page;render('home');
+    showToast('桌面布局已应用并保存',2400);
+    const notice=document.getElementById('_atlasToast');setTimeout(()=>{if(notice?.style.opacity==='0')notice.remove();},2800);
+  }})
+}
+pages.home=(preview=false,widgetDraft=null,layoutDraft=undefined)=>{
   if(!preview){
     applyBeauty()
     updateActiveChar()
@@ -8182,6 +8193,7 @@ av.innerHTML=`
   <div style="font-size:11px;color:${n?'#b8a8c8':'var(--ink-l)'};margin-top:4px">${escHtml(c?.status||'')}</div>
 `
 sc.appendChild(av)
+const desktopItems=DesktopWidgets.normalize(widgetDraft===null?store.get('desktopWidgets',[]):widgetDraft)
 
 // App图标网格
 const ic=n?'#c8a8d0':'var(--rose)'
@@ -8272,6 +8284,10 @@ polaroidHtml += `</div>`
 polaroidSection.innerHTML = polaroidHtml
 sc.appendChild(polaroidSection)
 
+const desktopLayout=layoutDraft===undefined?store.get('desktopLayout',null):layoutDraft
+sc.id='_desktopScroll'
+sc.style.paddingBottom='80px'
+
 screen2.appendChild(sc)
 
 // ===== 第三屏：日历小组件 =====
@@ -8356,6 +8372,18 @@ _s3grid.appendChild(roomBtn(`<svg width="26" height="26" viewBox="0 0 48 48" fil
 _s3grid.appendChild(roomBtn(_usageIcon(_c3accent,26),'用量统计',()=>render('modelusage')))
 
 // 组装
+  if(desktopLayout||desktopItems.length){
+    const first=s1body.children;
+    const entries=[
+      ['motto',first[0].children[0]],['clock',first[0].children[1]],['dayProgress',first[0].children[2]],
+      ['yearDays',first[1].children[0].children[1]],['message',first[3].children[0]],
+      ...[['msg','_app_msg'],['beauty','_app_beauty'],['character','_widget_char'],['record','_widget_music'],['battery','_batteryWidget'],['live','_app_live'],['dungeon','_app_dungeon']].map(([id,dom])=>[id,s1body.querySelector('#'+dom)]),
+      ['profile',av],...Array.from(grid.children,(node,i)=>[DesktopWidgets.appIds[i],node]),['photos',polaroidSection],
+      ['calendar',_calCard],['appsCaption',_s3apps.firstElementChild],...Array.from(_s3grid.children,(node,i)=>[['fanfic','games','modelusage'][i],node])
+    ].map(([id,node])=>[id,node,DesktopWidgets.originals.find(v=>v[0]===id)[1]]);
+    const containers=[s1body,sc,_s3body].map(body=>{const canvas=ce('div');body.replaceChildren(canvas);Object.assign(body.style,{display:'block',overflowY:'auto',minHeight:'0',padding:'0 20px 80px'});body.classList.add('dw-page-scroll');return canvas;});
+    DesktopWidgets.pages(containers,desktopLayout,desktopItems,entries,{roles:getMyChars(),load:loadImage,navigate:preview?null:route=>render(route)});
+  }
   slider.appendChild(screen1)
   slider.appendChild(screen2)
   slider.appendChild(screen3)
@@ -8373,6 +8401,12 @@ _s3grid.appendChild(roomBtn(_usageIcon(_c3accent,26),'用量统计',()=>render('
 
   // Return a detached visual tree before navigation, timers and event bindings.
   if(preview)return p
+   const editLayout=ce('button','dw-home-edit');editLayout.type='button';editLayout.setAttribute('aria-label','编辑桌面');editLayout.title='编辑桌面 · 也可长按空白处';editLayout.innerHTML='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 17h7m-3.5-3.5v7"/></svg>';editLayout.onclick=editDesktopLayout;p.appendChild(editLayout)
+   let hold=null,holdTimer;
+   const cancelHold=()=>{clearTimeout(holdTimer);hold=null;};
+   p.addEventListener('pointerdown',e=>{if(hold||!e.isPrimary){cancelHold();return;}if(e.button!==0||e.target.closest('button,a,input,select,textarea,[onclick],.dw-placed,[role="button"]'))return;if(!e.target.matches('.dw-canvas,.dw-page-scroll,#_homeslider,.page'))return;hold={x:e.clientX,y:e.clientY};holdTimer=setTimeout(()=>{cancelHold();if(p.isConnected)editDesktopLayout();},650);});
+   p.addEventListener('pointermove',e=>{if(hold&&Math.hypot(e.clientX-hold.x,e.clientY-hold.y)>8)cancelHold();});
+   for(const event of ['pointerup','pointercancel','lostpointercapture','scroll','wheel'])p.addEventListener(event,cancelHold,true);
   app.appendChild(p)
 
   // ===== 滑动手势 =====
@@ -8389,7 +8423,7 @@ _s3grid.appendChild(roomBtn(_usageIcon(_c3accent,26),'用量统计',()=>render('
   slider.addEventListener('touchstart',e=>{
   const t=e.target
   // 如果手指落在拍立得横滚区域内，不接管滑动
-  _inPolScroll=!!t.closest('#_polScroll')
+  _inPolScroll=!!t.closest('#_polScroll, #_desktopWidgets')
   touchStartX=e.touches[0].clientX
   touchStartY=e.touches[0].clientY
   isDragging=!_inPolScroll
@@ -8424,7 +8458,7 @@ slider.addEventListener('touchend',()=>{
 
   // 鼠标支持（PC调试用）
   slider.addEventListener('mousedown',e=>{
-    _inPolScroll=!!e.target.closest('#_polScroll')
+    _inPolScroll=!!e.target.closest('#_polScroll, #_desktopWidgets')
     if(_inPolScroll)return
     touchStartX=e.clientX;isDragging=true;slider.style.transition='none'
   })
@@ -23691,6 +23725,7 @@ pages.beauty=()=>{
       <div class="_beautyTab" data-tab="font">字体</div>
       <div class="_beautyTab" data-tab="lib">方案</div>
     </div>
+    <div class="card"><div class="card-t">桌面布局</div><button id="_desktopStudio" class="dw-entry"><small>THE LITTLE DESKTOP ATELIER</small><b>把喜欢，布置在整个应用桌面上</b><span>应用图标与四款卡片自由搭配</span><br><small>桌面布局 / 自由定位 / 实时预览 →</small></button></div>
         <div class="card">
       <div class="card-t">背景壁纸</div>
       <div style="font-size:11px;color:var(--ink-l);line-height:1.8;margin-bottom:10px">可以给不同场景设置不同背景</div>
@@ -23894,6 +23929,7 @@ pages.beauty=()=>{
   p.appendChild(body);app.appendChild(p)
 
   // ── 标签分区切换 ──
+  body.querySelector('#_desktopStudio').onclick=editDesktopLayout
   ;(function(){
     const tabMap={
       '主题色':'theme','毛玻璃强度':'theme','自定义 CSS':'theme',
@@ -24315,6 +24351,8 @@ const renderBeautyLib=()=>{
       e.stopPropagation()
       const idx=parseInt(el.dataset.i)
       const b=beautyLib[idx]
+      if(b.desktopWidgets!==undefined)store.set('desktopWidgets',DesktopWidgets.normalize(b.desktopWidgets))
+      store.set('desktopLayout',b.desktopLayout?DesktopWidgets.layout(b.desktopLayout,b.desktopWidgets):null)
       if(b.theme!==undefined)store.set('theme',b.theme)
       if(b.fontMode)store.set('fontMode',b.fontMode)
       if(b.blurMode)store.set('blurMode',b.blurMode)
@@ -24371,6 +24409,8 @@ body.querySelector('#_savebeautylib')?.addEventListener('click',()=>{
 
   const plan={
     name,
+    desktopWidgets:DesktopWidgets.normalize(store.get('desktopWidgets',[])),
+    desktopLayout:store.get('desktopLayout',null),
     theme:store.get('theme','sakura'),
     fontMode:store.get('fontMode','serif'),
     blurMode:store.get('blurMode','soft'),
@@ -24402,6 +24442,8 @@ body.querySelector('#_savebeautylib')?.addEventListener('click',()=>{
 
 // ===== 美化单独导出 / 导入（壁纸、图标、字体、气泡、主题色、自定义CSS）=====
 const _BEAUTY_DEFAULTS={
+  desktopLayout:null,
+  desktopWidgets:[],
   theme:'sakura',fontMode:'serif',blurMode:'soft',chatFontSize:'13',
   wallpaper:'',chatWall:'',groupWall:'',momentsWall:'',
   customCSS:'',customFontName:'',customFontUrl:'',
@@ -24415,6 +24457,7 @@ body.querySelector('#_expbeauty')?.addEventListener('click',async()=>{
   // 所有项都带默认值导出，导入时能完整覆盖，不残留旧设置
   const data={type:'otome_beauty',version:1,time:Date.now(),store:{},local:{}}
   Object.keys(_BEAUTY_DEFAULTS).forEach(k=>{data.store[k]=store.get(k,_BEAUTY_DEFAULTS[k])})
+  data.store.desktopWidgets=await desktopWidgetExport(data.store.desktopWidgets,imgDB)
   _BEAUTY_LS_KEYS.forEach(k=>{data.local[k]=localStorage.getItem(k)||''})
 
   // 拍立得照片：把 imgDB 里的图片转 base64 一起打包
@@ -24465,6 +24508,8 @@ body.querySelector('#_impbeauty')?.addEventListener('click',()=>{
     const isStr=v=>typeof v==='string'
     const deepSafe=o=>o===null||typeof o==='number'||typeof o==='boolean'||typeof o==='string'||(typeof o==='object'&&Object.values(o).every(deepSafe))
     const sp={}, lp={}, skipped=[]
+    if('desktopWidgets' in s)sp.desktopWidgets=DesktopWidgets.normalize(s.desktopWidgets)
+    sp.desktopLayout=s.desktopLayout?DesktopWidgets.layout(s.desktopLayout,sp.desktopWidgets||[]):null
     const take=(k,ok,label)=>{ if(!(k in s))return; if(ok(s[k]))sp[k]=s[k]; else skipped.push(label) }
     take('theme',v=>v==='none'||(typeof v==='string'&&!!themes[v]),'主题色')
     take('fontMode',v=>['serif','sans','cute','custom'].includes(v),'字体模式')
@@ -24495,6 +24540,8 @@ body.querySelector('#_impbeauty')?.addEventListener('click',()=>{
     // 导入前把当前设置存成方案，方便一键换回
     beautyLib.push({
       name:'导入前备份 '+new Date().toLocaleString('zh-CN',{hour12:false}),
+      desktopWidgets:DesktopWidgets.normalize(store.get('desktopWidgets',[])),
+      desktopLayout:store.get('desktopLayout',null),
       theme:store.get('theme','sakura'),
       fontMode:store.get('fontMode','serif'),
       blurMode:store.get('blurMode','soft'),

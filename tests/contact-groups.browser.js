@@ -9,9 +9,9 @@ const {chromium} = require('/usr/local/lib/node_modules/playwright');
     // Serve local assets in-process; every other request is blocked, including model APIs.
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
-      if (url.origin === 'http://contacts.test' && ['/', '/skin-plum.css', '/icon.svg', '/manifest.json'].includes(url.pathname)) {
+      if (url.origin === 'http://contacts.test' && ['/', '/skin-plum.css', '/desktop-css.js', '/desktop-widgets.css', '/desktop-widgets.js', '/desktop-studio.js', '/icon.svg', '/manifest.json'].includes(url.pathname)) {
         const file = path.join(__dirname, '..', url.pathname === '/' ? 'index.html' : url.pathname);
-        return route.fulfill({body:fs.readFileSync(file),contentType:url.pathname === '/' ? 'text/html' : url.pathname.endsWith('.css') ? 'text/css' : 'text/plain'});
+        return route.fulfill({body:fs.readFileSync(file),contentType:url.pathname === '/' ? 'text/html' : url.pathname.endsWith('.css') ? 'text/css' : url.pathname.endsWith('.js') ? 'text/javascript' : 'text/plain'});
       }
       return route.abort();
     });

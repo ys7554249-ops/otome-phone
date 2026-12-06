@@ -1,0 +1,45 @@
+const assert=require('node:assert/strict');
+const {chromium}=require('/usr/local/lib/node_modules/playwright');
+(async()=>{
+ const browser=await chromium.launch();
+ try{for(const width of [320,390]){
+  const context=await browser.newContext({viewport:{width,height:850},hasTouch:true});
+  await context.route('**/*',r=>r.request().url().startsWith('http://127.0.0.1:8000/')?r.continue():r.abort());
+  const p=await context.newPage();await p.goto('http://127.0.0.1:8000/');
+  await p.locator('#_app_beauty').click();await p.locator('#_desktopStudio').click();
+  const files=await p.evaluate(()=>['#dd7799','#7799cc','#eebb88'].map((color,i)=>{const c=document.createElement('canvas');c.width=80+i*10;c.height=100;const x=c.getContext('2d');x.fillStyle=color;x.fillRect(0,0,c.width,c.height);return c.toDataURL(i===1?'image/jpeg':'image/png');}));
+  const upload=async(label,index)=>{const chooser=p.waitForEvent('filechooser');await p.locator('.dw-editor-preview').getByRole('button',{name:label,exact:true}).click();await (await chooser).setFiles({name:index===1?'right.jpg':'photo.png',mimeType:index===1?'image/jpeg':'image/png',buffer:Buffer.from(files[index].split(',')[1],'base64')});await p.waitForFunction(()=>!document.querySelector('[data-action="apply"]').disabled);};
+  await p.locator('.dw-library button').filter({hasText:'与你'}).click();
+  await upload('上传左侧头像',0);await upload('上传右侧头像',1);
+  await p.getByRole('button',{name:'晴空蓝',exact:true}).click();
+  assert.equal(await p.locator('.dw-editor-preview .dw-card').evaluate(n=>getComputedStyle(n).color),'rgb(67, 85, 104)');
+  await p.getByLabel('文字色',{exact:true}).fill('#eaf2f8');await p.getByLabel('文字色',{exact:true}).dispatchEvent('input');await p.locator('.dw-editor .dw-help').filter({hasText:'对比偏低'}).waitFor();await p.getByRole('button',{name:'晴空蓝',exact:true}).click();
+  await p.locator('.dw-library button').filter({hasText:'拍立得'}).click();await upload('上传照片一',2);
+  await p.locator('input[aria-label="上传照片一"]').setInputFiles({name:'broken.png',mimeType:'image/png',buffer:Buffer.from('broken')});await p.locator('.dw-status').filter({hasText:'无法解码'}).waitFor();
+  await p.locator('input[aria-label="上传照片一"]').setInputFiles({name:'bad.txt',mimeType:'text/plain',buffer:Buffer.from('bad')});await p.locator('.dw-status').filter({hasText:'8MB'}).waitFor();
+  await p.locator('[data-action="apply"]').click();await p.locator('.dw-studio').waitFor({state:'detached'});
+  const images=async()=>{await p.waitForFunction(()=>[...document.querySelectorAll('#_homeslider .dw-card img')].filter(n=>n.naturalWidth>0).length===3);return p.locator('#_homeslider .dw-card img').evaluateAll(ns=>ns.map(n=>[n.naturalWidth,n.naturalHeight]));};
+  assert.deepEqual(await images(),[[80,100],[90,100],[100,100]]);await p.waitForTimeout(3000);assert.equal(await p.locator('#_atlasToast,.dw-save-status').count(),0);assert.equal(await p.locator('.dw-home-edit').textContent(),'');
+  await p.screenshot({path:'/tmp/opencode/desktop-feedback-'+width+'.png'});
+  await p.reload();assert.deepEqual(await images(),[[80,100],[90,100],[100,100]]);
+  await p.getByRole('button',{name:'编辑桌面',exact:true}).click();await p.getByLabel('选择桌面项目',{exact:true}).selectOption(await p.locator('.dw-draft .dw-anniversary').evaluate(n=>n.parentElement.dataset.layoutId));await upload('上传左侧头像',2);
+  await p.locator('[data-action="cancel"]').click();await p.locator('#_nc_ok').click();
+  assert.deepEqual(await images(),[[80,100],[90,100],[100,100]]);
+  await p.locator('.dw-home-edit').focus();await p.keyboard.press('Enter');await p.locator('.dw-studio').waitFor();await p.locator('[data-action="cancel"]').click();
+   await p.getByRole('button',{name:'编辑桌面',exact:true}).click();await p.getByLabel('桌面页面',{exact:true}).selectOption('0');assert.equal(await p.getByRole('button',{name:'移除 主题',exact:true}).count(),0);await p.locator('[data-action="apply"]').click();await p.locator('.dw-studio').waitFor({state:'detached'});
+  const canvas=p.locator('#_desktopCanvas0');const bounds=await canvas.boundingBox();const x=bounds.x+10,y=bounds.y+312;
+  await p.mouse.move(x,y);await p.mouse.down();await p.mouse.move(x,y+35);await p.waitForTimeout(750);await p.mouse.up();assert.equal(await p.locator('.dw-studio').count(),0);
+  const touch=await context.newCDPSession(p);
+  await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y},{x:x+40,y}]});await p.waitForTimeout(750);await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});assert.equal(await p.locator('.dw-studio').count(),0);
+  await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});await touch.send('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});await p.waitForTimeout(750);assert.equal(await p.locator('.dw-studio').count(),0);
+  await p.mouse.move(x,y);await p.mouse.down();await p.mouse.wheel(0,70);await p.waitForTimeout(750);await p.mouse.up();assert.equal(await p.locator('.dw-studio').count(),0);await p.locator('#_desktopCanvas0').evaluate(n=>n.parentElement.scrollTop=0);
+  await p.mouse.move(x,y);await p.mouse.down();await p.waitForTimeout(750);await p.mouse.up();await p.locator('.dw-studio').waitFor();
+  await p.getByLabel('桌面页面',{exact:true}).selectOption('1');await p.getByLabel('选择桌面项目',{exact:true}).selectOption(await p.locator('.dw-draft .dw-anniversary').evaluate(n=>n.parentElement.dataset.layoutId));
+  const webp=await p.evaluate(()=>{window.createImageBitmap=undefined;const c=document.createElement('canvas');c.width=73;c.height=55;return c.toDataURL('image/webp');});
+  await p.locator('input[aria-label="上传左侧头像"]').setInputFiles({name:'left.webp',mimeType:'image/webp',buffer:Buffer.from(webp.split(',')[1],'base64')});await p.waitForFunction(()=>document.querySelector('.dw-editor-preview .dw-picture img')?.naturalWidth===73);
+  await p.getByRole('button',{name:'移除左侧头像',exact:true}).click();assert.equal(await p.locator('.dw-editor-preview .dw-picture').first().locator('img').count(),0);
+  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await p.screenshot({path:'/tmp/opencode/desktop-editor-'+width+'.png'});
+   console.log('PASS feedback',width,'real chooser PNG/JPEG, decode, error preservation, colors, cancel, reload, toast, protected theme, long press, movement cancel, overflow');await context.close();
+ }}finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

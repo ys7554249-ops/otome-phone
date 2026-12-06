@@ -7,7 +7,7 @@ const path = require('node:path');
 test('service worker revalidates navigation, preserves POST and returns real offline failure', async () => {
   const listeners = {}, calls = [];
   const ctx = {
-    self: { addEventListener: (type, fn) => { listeners[type] = fn; } }, Response,
+    self: { location: { origin: 'https://app.test' }, addEventListener: (type, fn) => { listeners[type] = fn; } }, Response, URL,
     fetch: async (...args) => { calls.push(args); return new Response('current'); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8'), ctx);
@@ -17,6 +17,14 @@ test('service worker revalidates navigation, preserves POST and returns real off
   assert.equal(calls[0][1].cache, 'no-cache');
   listeners.fetch({ request: { method: 'POST' }, respondWith: () => assert.fail('POST must pass through') });
   assert.equal(calls.length, 1);
+  for (const file of ['desktop-studio.js', 'desktop-widgets.js', 'desktop-css.js', 'desktop-widgets.css']) {
+    listeners.fetch({ request: { method: 'GET', mode: 'cors', url: 'https://app.test/'+file+'?v=20261206-remove-1' }, respondWith: p => { response = p; } });
+    await response;
+    assert.equal(calls.at(-1)[1].cache, 'no-cache');
+  }
+  listeners.fetch({ request: { method: 'GET', mode: 'cors', url: 'https://external.test/image.png' }, respondWith: p => { response = p; } });
+  await response;
+  assert.equal(calls.at(-1)[1].cache, undefined);
   ctx.fetch = async () => { throw new Error('offline'); };
   listeners.fetch({ request: { method: 'GET', mode: 'navigate' }, respondWith: p => { response = p; } });
   assert.equal((await response).status, 503);

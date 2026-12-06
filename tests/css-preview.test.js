@@ -22,6 +22,7 @@ function harness() {
   const app = document.querySelector('#app'), body = document.querySelector('#editor');
   body.querySelector('#_savecss').onclick = () => { saved++; data.set('customCSS', body.querySelector('#_customcss').value); };
   const context = {
+    DesktopWidgets: require('../desktop-widgets'),
     document, window: dom.window, MutationObserver: dom.window.MutationObserver, app, body,
     pages: {}, applyBeauty() { applied++; }, updateActiveChar() { writes++; },
     isN: () => false, getMyChars: () => [], activeCharId: '', bgNow: () => '#fef8f4',

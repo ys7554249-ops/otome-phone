@@ -36,3 +36,11 @@ Entries discovered by the Agent during task execution should follow this format:
 - Context: User requested Chinese responses during the world-book fix follow-up.
 - Instructions:
   - Reply in Chinese in future conversations.
+
+[User Instruction Summary]
+- Date: 2026-12-06
+- Context: 用户要求独立调查真实用户反馈的交互故障。
+- Instructions:
+  - 排查 UI 故障时，从用户可见入口进行真实浏览器点击复现；内部函数调用和 mock 测试仅作为补充证据。
+  - 预览验收时核对实际 served HTML、脚本与工作区版本，以及 Service Worker 和 HTTP 缓存更新；保留用户存储。
+  - 浏览器验证屏蔽外部付费网络，不读取密钥。
