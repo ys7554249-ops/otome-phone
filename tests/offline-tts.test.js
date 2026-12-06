@@ -109,5 +109,5 @@ test('automatic voice-marker parsing filters before truncation and handles extra
   assert.equal(h.ctx.parseVoice('[语音回复]', '“下一行台词”')[0].text, '[语音] 下一行台词');
   assert.equal(h.ctx.parseVoice('[语音回复]', '小雨：“用户台词。”').length, 0);
   assert.equal(h.ctx.parseVoice('[语音回复] 小雨：用户台词').length, 0);
-  assert.equal(h.ctx.parseVoice('[语音回复] 旁白。“' + '长'.repeat(40) + '”')[0].text, '[语音] ' + '长'.repeat(25));
+   assert.equal(h.ctx.parseVoice('[语音回复] 旁白。“' + '长'.repeat(40) + '”')[0].text, '[语音] ' + '长'.repeat(40));
 });

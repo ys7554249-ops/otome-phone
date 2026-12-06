@@ -1,4 +1,4 @@
-// Desktop editor release 20261206-studio-3; keep user storage and notification behavior.
+// Release 20261206-tts-natural-1; keep user storage and notification behavior.
 self.addEventListener('install', () => { self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
 

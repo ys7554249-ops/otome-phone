@@ -5694,12 +5694,12 @@ function _ttsErrMsg(msg){ window._lastTTSErr=msg; try{console.warn('[tts]',msg)}
 function chatTtsText(m,c,offline){
   let text=String(m.text||'').replace(/\[语音\]/g,'').trim()
   if(m.isCard||m._isCard||/^\s*\[小剧场\]/.test(text)) return ''
-  if(!offline) return text
+  if(!offline) return normalizeTtsText(text)
   text=text.replace(/<!--[\s\S]*?-->/g,'').replace(/```[\s\S]*?```/g,'')
   // HTML 后可能还有卡片的脚本/文本，保守舍弃从首个标签开始的整个尾部。
   text=text.split(/<\/?[a-z][^>]*>|\[(?:小剧场|(?:对方|我的?)消息[|｜])/i)[0]
   text=text.replace(/\{\{char\}\}/gi,c.name||'').replace(/\{\{user\}\}/gi,P().name||'用户')
-  const clean=s=>s.replace(/[（(][^）)]*[）)]/g,'').replace(/\*[^*]*\*/g,'').trim()
+  const clean=s=>normalizeTtsText(s.replace(/\*[^*]*\*/g,''),ttsApi,true)
   // 明确语音消息已由生成路径提取，不能要求其再次包含引号。
   if(/^\s*\[语音\]/.test(m.text||'')) return clean(text)
   const result=[]
@@ -5734,28 +5734,49 @@ function chatTtsText(m,c,offline){
   }
   return result.filter(Boolean).join('\n')
 }
-// 长文本按句子切块，逐块合成，避免服务商单次长度上限直接报错
+// MiniMax HTTP speech controls: only the documented 2.8 sound tags are allowed.
+function normalizeTtsText(text,config=ttsApi,offline=false){
+  const mm=config.provider==='minimax'
+  const sounds=mm&&/^speech-2\.8-(hd|turbo)$/.test(config.model||'')
+  let value=String(text||'').replace(/\r\n?/g,'\n').replace(/[^\S\n]+/g,' ').replace(/ *\n */g,'\n').trim()
+  value=value.replace(/\([^()]*(?:\([^()]*\)[^()]*)*\)|（[^）]*）/g,tag=>{
+    const known=/^\((laughs|chuckle|coughs|clear-throat|groans|breath|pant|inhale|exhale|gasps|sniffs|sighs|snorts|burps|lip-smacking|humming|hissing|emm|sneezes)\)$/.test(tag)
+    return known?(sounds?tag:''):(offline||/^\([a-z-]+\)$/.test(tag)?'':tag)
+  })
+  value=value.replace(/<#([^<>]*?)#>/g,(tag,n)=>mm&&/^\d{1,2}(?:\.\d{1,2})?$/.test(n)&&Number(n)>=0.01&&Number(n)<=99.99?tag:'')
+  // Pauses need spoken text on both sides and cannot be consecutive.
+  value=value.replace(/(<#[^<>]*#>)(?:\s*<#[^<>]*#>)+/g,'$1')
+  value=value.replace(/^(\s*<#[^<>]*#>)+|(<#[^<>]*#>\s*)+$/g,'')
+  value=value.replace(/<#[^<>]*#>/g,(tag,offset,source)=>{
+    const spoken=s=>/[\p{L}\p{N}]/u.test(s.replace(/<#[^<>]*#>|\([^()]*\)/g,''))
+    return spoken(source.slice(0,offset))&&spoken(source.slice(offset+tag.length))?tag:''
+  })
+  return value.trim()
+}
+function ttsDisplayText(text){
+  return String(text||'').replace(/\((laughs|chuckle|coughs|clear-throat|groans|breath|pant|inhale|exhale|gasps|sniffs|sighs|snorts|burps|lip-smacking|humming|hissing|emm|sneezes)\)|<#[^<>]*#>/g,'')
+}
+// Keep words, control tokens and paragraph separators intact across chunks.
 function splitTtsText(text,max){
   max=max||300
-  const segs=String(text||'').replace(/\r/g,'').split(/([。！？!?；;\n])/)
-  const sents=[]
-  for(let i=0;i<segs.length;i+=2){
-    const body=segs[i]||''
-    const tail=segs[i+1]||''
-    if((body+tail).trim()) sents.push(body+tail)
-  }
-  const out=[]; let cur=''
-  for(const s of sents){
-    let rest=s
-    while(rest.length){
-      const room=max-cur.length
-      if(rest.length<=room){ cur+=rest; break }
-      if(room>0){ cur+=rest.slice(0,room); rest=rest.slice(room) }
-      if(cur.trim()) out.push(cur)
-      cur=''
+  const atoms=String(text||'').replace(/\r\n?/g,'\n').match(/<#[^<>]*#>|\([^()]*\)|[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*|……|./gsu)||[]
+  // Bind pauses to their adjacent text so per-request normalization retains them.
+  for(let i=1;i<atoms.length-1;i++){
+    if(/^<#/.test(atoms[i])){
+      let left=i-1,right=i+1
+      const spoken=s=>/[\p{L}\p{N}]/u.test(s.replace(/<#[^<>]*#>|\([^()]*\)/g,''))
+      while(left>0&&!spoken(atoms[left]))left--
+      while(right<atoms.length-1&&!spoken(atoms[right]))right++
+      atoms.splice(left,right-left+1,atoms.slice(left,right+1).join(''));i=left
     }
   }
-  if(cur.trim()) out.push(cur)
+  const out=[]; let cur=''
+  for(const atom of atoms){
+    if(cur&&cur.length+atom.length>max){out.push(cur);cur=''}
+    cur+=atom
+    if(cur.length>=max*0.6&&/^[。！？!?；;\n]$/.test(atom)){out.push(cur);cur=''}
+  }
+  if(cur) out.push(cur)
   return out
 }
 // 轻提示，替代阻塞式 alert（语音未配置这类提示不该打断阅读）
@@ -5781,7 +5802,7 @@ function _toggleVoiceTrans(el){
   if(!holder) return
   const old=holder.querySelector(':scope > ._vtrans')
   if(old){ old.remove(); return }
-  const txt=_voiceTextOf(el).replace(/\[语音\]/g,'').trim()
+  const txt=ttsDisplayText(_voiceTextOf(el)).replace(/\[语音\]/g,'').trim()
   if(!txt){ showToast('这条语音没有可转的文字'); return }
   const panel=document.createElement('div')
   panel.className='_vtrans'
@@ -5820,9 +5841,9 @@ async function genTTS(text,opts,config=ttsApi){
   opts=opts||{}
   window._lastTTSErr=''
   if(!ttsApi.key) return _ttsErrMsg('未配置语音 API（设置 → 语音）')
-  text=String(text||'').replace(/\s+/g,' ').trim()
+  text=normalizeTtsText(text,ttsApi)
   if(!text) return _ttsErrMsg('没有可朗读的文字')
-  if(text.length>1500) text=text.slice(0,1500)
+  if(text.length>1500) return _ttsErrMsg('语音文本过长，请点击消息分段播放')
   const provider=ttsApi.provider||'openai'
   const _voice=opts.voice||ttsApi.voice
   const _voiceId=opts.voiceId||ttsApi.voiceId
@@ -5836,8 +5857,7 @@ async function genTTS(text,opts,config=ttsApi){
 
       const voiceId=_voiceId||_voice||'male-qn-qingse'
       const speed=parseFloat(ttsApi.speed)||1.0
-      const temperature=parseFloat(ttsApi.temperature)||1.0
-      const emotion=ttsApi.emotion||''
+      const emotion=ttsApi.emotion==='neutral'?'calm':(ttsApi.emotion||'')
 
       const bodyObj={
         model:ttsApi.model||'speech-02-hd',
@@ -5860,11 +5880,6 @@ async function genTTS(text,opts,config=ttsApi){
       // 支持情感控制（仅部分音色支持）
       if(emotion){
         bodyObj.voice_setting.emotion=emotion
-      }
-
-      // 支持temperature（语音多样性）
-      if(temperature!==1.0){
-        bodyObj.parameters={temperature:temperature}
       }
 
       const r=await fetch(url,{
@@ -5949,11 +5964,10 @@ async function genTtsPreview(opts={},config=ttsApi){
   snapshot.voice=isMM?(snapshot.voiceId||snapshot.voice||'male-qn-qingse'):(snapshot.voice||'nova')
   snapshot.voiceId=isMM?snapshot.voice:''
   snapshot.speed=parseFloat(snapshot.speed)||1
-  snapshot.temperature=isMM?(parseFloat(snapshot.temperature)||1):1
   snapshot.groupId=isMM?(snapshot.groupId||''):''
-  snapshot.emotion=isMM?(snapshot.emotion||''):''
+  snapshot.emotion=isMM?(snapshot.emotion==='neutral'?'calm':(snapshot.emotion||'')):''
   // Explicit synthesis fields only; keys stay in memory and are never logged or persisted.
-  const key=JSON.stringify([TTS_PREVIEW_TEXT,...['provider','baseUrl','key','model','voice','voiceId','speed','temperature','groupId','emotion'].map(k=>snapshot[k]??'')])
+  const key=JSON.stringify([TTS_PREVIEW_TEXT,...['provider','baseUrl','key','model','voice','voiceId','speed','groupId','emotion'].map(k=>snapshot[k]??'')])
   let blob=_ttsPreviewCache.get(key)
   if(!blob){
     let pending=_ttsPreviewPending.get(key)
@@ -13211,7 +13225,7 @@ if(_htmlCardHit){
             </div>
           </div>`
       }else if(txt.startsWith('[语音]')){
-        const info=txt.replace('[语音]','').trim()
+        const info=ttsDisplayText(txt).replace('[语音]','').trim()
         bubbleContent=`
           <div style="border-radius:${radius};overflow:hidden;width:${Math.min(232,88+Math.floor(info.length/4)*11)}px">
             <div class="_playtts _voicebubble" data-text="${encodeURIComponent(info)}" data-tts-text="${encodeURIComponent(chatTtsText(m,c,_msgIsOffline(m)))}" style="background:${isU?(n?'rgba(200,160,220,.22)':'rgba(245,213,222,.65)'):(n?'rgba(255,255,255,.1)':'rgba(255,255,255,.8)')};padding:10px 14px;display:flex;align-items:center;gap:10px;cursor:pointer">
@@ -16500,7 +16514,6 @@ if(typing.parentElement) typing.remove()
           voiceText=chatTtsText({text:/[“"「『：:]|心想|心里|内心|暗想/.test(source)?source:'[语音] '+voiceText},c,true)
         }
         if(voiceText) {
-          if(voiceText.length > 25) voiceText = voiceText.slice(0, 25); // 限制最长不超过25字
           processedLines.push({text:`[语音] ${voiceText}`, from:'c', doTts:true});
           return;
         }
@@ -16565,17 +16578,25 @@ if(!c.offlineMode && ttsApi.autoVoice===true && store.get('autoVoiceEnabled',tru
          const epoch=chatAutoAudioEpoch
          const canPlay=()=>epoch===chatAutoAudioEpoch&&chatAutoVoiceEnabled()&&!c.isBlocked
          _msgObj._memoryId ||= uid()
-         genTTS(ttsText,c.voiceId?{voice:c.voiceId,voiceId:c.voiceId}:null).then(url=>{
-           if(!url) return
+         ;(async()=>{
+          if(ttsText.length>10000){showToast('语音文本过长，请手动分段播放');return}
+          for(const segment of splitTtsText(ttsText)){
+           if(!canPlay())return
+           const url=await genTTS(segment,c.voiceId?{voice:c.voiceId,voiceId:c.voiceId}:null)
+            if(!url) return
             if(!canPlay()||!_msgObj._memoryId){URL.revokeObjectURL(url);return}
            const current=getMsgs(targetCharId)
            const saved=current.find(m=>m._memoryId===_msgObj._memoryId)
            if(!saved){URL.revokeObjectURL(url);return}
-            playTtsUrl(url,CHAT_AUTO_AUDIO_OWNER,canPlay)
-           saved.text='[语音] '+ttsText
+             playTtsUrl(url,CHAT_AUTO_AUDIO_OWNER,canPlay)
+          }
+           const current=getMsgs(targetCharId)
+           const saved=current.find(m=>m._memoryId===_msgObj._memoryId)
+           if(!saved||!canPlay())return
+            saved.text='[语音] '+ttsText
            saveMsgs(targetCharId,current)
           if(document.getElementById('_msglist')&&activeCharId===targetCharId) render('chat')
-        })
+        })()
       }
       
       // 【核心修复2】：判断用户目前是不是还在这个角色的聊天页里
@@ -29928,7 +29949,7 @@ function openTtsApiEditor(){
     {id:'audiobook_female_2',name:'女有声书2',gender:'女'}
   ]
 
-  const minimaxEmotions=['','happy','sad','angry','fearful','disgusted','surprised','neutral']
+  const minimaxEmotions=['','happy','sad','angry','fearful','disgusted','surprised','calm']
 
   showModal('配置语音API',(mb,close)=>{
     const n=isN()
@@ -29979,9 +30000,9 @@ function openTtsApiEditor(){
         <div class="card">
           <div class="card-t">情感 (部分音色支持)</div>
           <select class="inp" id="_tmemotion">
-            ${minimaxEmotions.map(e=>`<option value="${e}" ${(cur.emotion||'')===e?'selected':''}>${e||'自动（不指定）'}</option>`).join('')}
+            ${minimaxEmotions.map(e=>`<option value="${e}" ${(cur.emotion==='neutral'?'calm':cur.emotion||'')===e?'selected':''}>${e||'自动（不指定）'}</option>`).join('')}
           </select>
-          <div style="font-size:10px;color:var(--ink-l);margin-top:4px;line-height:1.7">happy开心 / sad悲伤 / angry愤怒 / fearful恐惧 / surprised惊讶 / neutral中性</div>
+          <div style="font-size:10px;color:var(--ink-l);margin-top:4px;line-height:1.7">happy开心 / sad悲伤 / angry愤怒 / fearful恐惧 / disgusted厌恶 / surprised惊讶 / calm中性。自动由模型根据台词判断；角色专属音色优先于全局音色。</div>
         </div>
       </div>
 
@@ -29989,13 +30010,6 @@ function openTtsApiEditor(){
         <div class="card-t">语速 <span id="_speedval" style="font-weight:400;color:var(--ink)">${cur.speed||1.0}</span></div>
         <input type="range" id="_taspeed" min="0.5" max="2.0" step="0.1" value="${cur.speed||1.0}" style="width:100%;accent-color:var(--rose)">
         <div style="display:flex;justify-content:space-between;font-size:9px;color:var(--ink-l);margin-top:2px"><span>0.5 慢</span><span>1.0 正常</span><span>2.0 快</span></div>
-      </div>
-
-      <div class="card">
-        <div class="card-t">温度 / 多样性 <span id="_tempval" style="font-weight:400;color:var(--ink)">${cur.temperature||1.0}</span></div>
-        <input type="range" id="_tatemp" min="0.1" max="2.0" step="0.1" value="${cur.temperature||1.0}" style="width:100%;accent-color:var(--rose)">
-        <div style="display:flex;justify-content:space-between;font-size:9px;color:var(--ink-l);margin-top:2px"><span>0.1 稳定</span><span>1.0 自然</span><span>2.0 多变</span></div>
-        <div style="font-size:10px;color:var(--ink-l);margin-top:6px;line-height:1.7">温度越高语调变化越丰富，越低越稳定一致。MiniMax和部分OpenAI兼容API支持。</div>
       </div>
 
            <div class="card">
@@ -30071,7 +30085,6 @@ function openTtsApiEditor(){
 
     // 滑块实时显示
     mb.querySelector('#_taspeed').oninput=function(){mb.querySelector('#_speedval').textContent=this.value}
-    mb.querySelector('#_tatemp').oninput=function(){mb.querySelector('#_tempval').textContent=this.value}
 
     // OpenAI音色快捷选
     mb.querySelectorAll('._oavoice').forEach(el=>{el.onclick=()=>{mb.querySelector('#_tavoice').value=el.dataset.v}})
@@ -30093,7 +30106,6 @@ function openTtsApiEditor(){
         provider:provEl.value,
         key:mb.querySelector('#_takey').value.trim(),
         speed:parseFloat(mb.querySelector('#_taspeed').value)||1.0,
-        temperature:parseFloat(mb.querySelector('#_tatemp').value)||1.0,
         autoVoice:mb.querySelector('#_taauto').checked||false,
         autoPlay:mb.querySelector('#_taautoplay').checked===true,
         liveAutoVoice:mb.querySelector('#_talive').checked||false,
@@ -30128,8 +30140,7 @@ function openTtsApiEditor(){
       const tmpApi={
         provider:provEl.value,
         key:mb.querySelector('#_takey').value.trim(),
-        speed:parseFloat(mb.querySelector('#_taspeed').value)||1.0,
-        temperature:parseFloat(mb.querySelector('#_tatemp').value)||1.0
+        speed:parseFloat(mb.querySelector('#_taspeed').value)||1.0
       }
       if(isMM){
         tmpApi.baseUrl=mb.querySelector('#_tmbase').value.trim()||'https://api.minimax.chat'

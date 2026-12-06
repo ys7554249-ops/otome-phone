@@ -5,7 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const source = html.slice(html.indexOf('async function genTTS('), html.indexOf('// 生图', html.indexOf('async function genTTS(')));
+const source = html.slice(html.indexOf('function normalizeTtsText('), html.indexOf('// Keep words,')) + html.slice(html.indexOf('async function genTTS('), html.indexOf('// 生图', html.indexOf('async function genTTS(')));
 const character = html.slice(html.indexOf("  bindTtsPreviewButton(body.querySelector('#_cvoicetest')"), html.indexOf("  body.querySelector('#_pickwb').onclick"));
 const groupStart = html.indexOf('      bindTtsPreviewButton(btn,async()=>{');
 const group = html.slice(groupStart, html.indexOf('\n    })', groupStart));
@@ -86,7 +86,7 @@ test('every synthesis configuration field isolates MiniMax preview cache', async
   h.respond(async () => ({ ok: true, json: async () => ({ data: { audio: 'abcd' } }), headers: { get: () => 'audio/mpeg' }, blob: async () => new Blob(['audio']) }));
   const base = { key: 'mock-only', provider: 'minimax', baseUrl: 'https://mock.invalid', model: 'speech-02-hd', voice: 'a', speed: 1, temperature: 1, groupId: 'g', emotion: '' };
   await h.api.genTtsPreview({}, base);
-  for (const [field, value] of Object.entries({ provider: 'openai', baseUrl: 'https://other.invalid', key: 'mock-other', model: 'other', voice: 'b', voiceId: 'c', speed: 1.2, temperature: 0.5, groupId: 'other', emotion: 'happy' })) {
+  for (const [field, value] of Object.entries({ provider: 'openai', baseUrl: 'https://other.invalid', key: 'mock-other', model: 'other', voice: 'b', voiceId: 'c', speed: 1.2, groupId: 'other', emotion: 'happy' })) {
     const before = h.requests.length;
     await h.api.genTtsPreview({}, { ...base, [field]: value });
     assert.equal(h.requests.length, before + 1, field);

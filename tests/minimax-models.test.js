@@ -5,7 +5,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const synthesis = html.slice(html.indexOf('async function genTTS('), html.indexOf('// 生图', html.indexOf('async function genTTS(')));
+const synthesis = html.slice(html.indexOf('function normalizeTtsText('), html.indexOf('// Keep words,')) + html.slice(html.indexOf('async function genTTS('), html.indexOf('// 生图', html.indexOf('async function genTTS(')));
 const editor = html.slice(html.indexOf('function openTtsApiEditor(){'), html.indexOf('// ===== 直播立绘图床编辑器'));
 const save = html.slice(html.indexOf('function saveTtsApi(){'), html.indexOf('let embApi='));
 const models = ['speech-2.8-hd', 'speech-2.8-turbo', 'speech-2.6-hd', 'speech-2.6-turbo', 'speech-02-hd', 'speech-02-turbo', 'speech-01-hd', 'speech-01-turbo'];

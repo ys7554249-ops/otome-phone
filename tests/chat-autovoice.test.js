@@ -22,6 +22,7 @@ function harness(autoPlay, globalValue) {
   };
   ctx.getMsgs = () => [ctx._msgObj];
   vm.createContext(ctx);
+  vm.runInContext(html.slice(html.indexOf('function splitTtsText('),html.indexOf('// 轻提示，替代阻塞式 alert')),ctx);
   vm.runInContext(policy, ctx);
   return { ctx, calls, played, revoked,
     run: () => vm.runInContext('{ ' + automatic + ' }', ctx),
@@ -71,6 +72,20 @@ test('blocked replies never synthesize; saved configuration restores opt-in only
     assert.equal(page.ctx.chatAutoVoiceEnabled(), setting === true);
     assert.equal(page.calls.length, 0);
   }
+});
+test('long automatic voice synthesizes each chunk once and opt-out prevents remaining chunks', async () => {
+  const h = harness(true);
+  h.ctx._msgObj.text = '长'.repeat(650);
+  h.run(); await h.finish(); await h.finish(); await h.finish();
+  assert.equal(h.calls.length, 3);
+  assert.equal(h.calls.map(call => call[0]).join(''), '长'.repeat(650));
+  assert.equal(h.played.length, 3);
+  const cancelled = harness(true);
+  cancelled.ctx._msgObj.text = '长'.repeat(650);
+  cancelled.run(); cancelled.ctx.chatAutoAudioEpoch++;
+  await cancelled.finish();
+  assert.equal(cancelled.calls.length, 1);
+  assert.equal(cancelled.played.length, 0);
 });
 test('queued automatic audio rechecks permission while manual audio still plays', () => {
   const played = [], revoked = [];
