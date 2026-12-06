@@ -3629,11 +3629,11 @@ async function rebuildMemoryVectors(scope,{signal,onProgress=()=>{},onError=()=>
     for(const event of status.pending){
       if(signal?.aborted||!scope.valid()||space!==_embeddingSpace())return 'cancelled'
       let failure
-      const result=await storeMemoryVec(scope.charId,event.text,event.source,{scope,signal,timeoutMs:30000,onError:error=>{failure=error;onError(error)}})
+      const result=await storeMemoryVec(scope.charId,event.text,event.source,{scope,signal,timeoutMs:90000,onError:error=>{failure=error;onError(error)}})
       if(result==='cancelled'||result==='busy')return result
       if(result!=='ready')failed++
       onProgress(++done,status.pending.length,failed)
-      if(failure?.fatal)return 'failed'
+      if(failure?.fatal||failure?.category==='超时')return 'failed'
     }
     return failed?'failed':'complete'
   }finally{_vecJobs.delete(scope.key)}
@@ -3661,15 +3661,19 @@ function mountVectorIndexPanel(root,charId){
       const confirmed=await new Promise(resolve=>showNiceConfirm(`为当前角色与开场白重建 ${state.pending.length} 条事件索引？最多 ${state.pending.length} 次 embedding 调用，每次最多 6000 UTF-8 字节，按服务商 Token 价格收费。成功项保留，取消无法退还已发出请求的费用。`,()=>resolve(true),()=>resolve(false)))
       if(!confirmed||!scope.valid()||confirmedSpace!==_embeddingSpace())return
       controller=new AbortController();cancel.disabled=false
-      let lastFailure,attempted=0,failures=0
+      let lastFailure,attempted=0,failures=0,pendingTotal=0
       const result=await rebuildMemoryVectors(scope,{signal:controller.signal,onError:error=>{lastFailure=error},onProgress:(done,total,failed)=>{
-        attempted=done;failures=failed
-        status.textContent=`重建进度 ${done}/${total}；失败 ${failed}`
+        attempted=done;failures=failed;pendingTotal=total
+        status.textContent=`重建进度 ${done}/${total}；失败 ${failed}；${done<total?'正在处理索引，单次请求最多等待 90 秒，可点击取消重建':'正在整理结果'}`
       }})
       controller=null;cancel.disabled=true
       await refresh()
       status.textContent+=`；${({complete:'已完成',failed:attempted===failures?'本次已尝试项全部失败':'部分失败，成功索引已保留',cancelled:'已取消',busy:'其他页面正在处理，请稍后刷新'})[result]}`
-      if(lastFailure&&result==='failed')status.textContent+=`；${lastFailure.category}${lastFailure.status?'（HTTP '+lastFailure.status+'）':''}：${lastFailure.reason}${lastFailure.fatal?'；已停止后续请求，剩余项未尝试':''}`
+      if(lastFailure&&result==='failed'){
+        status.textContent+=`；${lastFailure.category}${lastFailure.status?'（HTTP '+lastFailure.status+'）':''}：${lastFailure.reason}`
+        if(lastFailure.fatal||lastFailure.category==='超时')status.textContent+=`；已停止后续请求，剩余 ${pendingTotal-attempted} 项未尝试`
+        if(lastFailure.category==='超时')status.textContent+='；本次重建已停止，无自动重试，成功索引已保留；服务端可能仍在处理已发出的请求并计费'
+      }
     }catch(error){status.textContent='索引读取或写入失败，已有索引保留，请重新打开面板'}
     finally{
       controller=null;cancel.disabled=true

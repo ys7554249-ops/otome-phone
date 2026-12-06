@@ -96,7 +96,7 @@ test('fatal configuration errors stop a 16-event rebuild and expose only safe di
   }
 });
 
-test('default 4s and rebuild 30s budgets support cancellation without AbortSignal static methods', async () => {
+test('default 4s and rebuild 90s budgets support cancellation without AbortSignal static methods', async () => {
   const timers=new Map(), errors=[];
   const {ctx,c}=harness({AbortSignal:{},setTimeout:(fn,ms)=>{timers.set(ms,fn);return ms},clearTimeout:ms=>timers.delete(ms),
     fetch:async(_url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(new Error('secret network text'))))});
@@ -106,10 +106,48 @@ test('default 4s and rebuild 30s budgets support cancellation without AbortSigna
   ctx.embApi.key='';ctx.addMemoryEvent(c.id,'historic appointment','chat');ctx.embApi.key='mock';
   const controller=new AbortController();
   const rebuild=ctx.rebuildMemoryVectors(ctx.captureMemoryScope(c.id),{signal:controller.signal});
-  await flush();assert.ok(timers.has(30000));assert.equal(timers.has(4000),false);
+  await flush();assert.ok(timers.has(90000));assert.equal(timers.has(4000),false);
   controller.abort();assert.equal(await rebuild,'cancelled');assert.equal(timers.size,0);
   let calls=0;ctx.fetch=async()=>{calls++};
   await ctx.getEmbedding('query',controller.signal);assert.equal(calls,0);
+});
+
+test('rebuild waits past 30s, stops at 90s without retries and preserves earlier successes', async () => {
+  for(const successful of [0,1]){
+    let now=0,id=0,calls=0,settled=false;
+    const timers=new Map(),errors=[];
+    const {ctx,c,db}=harness({
+      setTimeout:(fn,ms)=>{const key=++id;timers.set(key,{fn,at:now+ms});return key},
+      clearTimeout:key=>timers.delete(key),
+      fetch:async(_url,{signal})=>{
+        if(++calls<=successful)return {ok:true,status:200,json:async()=>({data:[{embedding:[1,0]}]})};
+        return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true}));
+      }
+    });
+    const advance=async ms=>{
+      now+=ms;
+      for(const [key,timer] of timers)if(timer.at<=now){timers.delete(key);timer.fn()}
+      await flush();
+    };
+    ctx.embApi.key='';
+    for(let i=0;i<4;i++)ctx.addMemoryEvent(c.id,`historic timeout event ${i}`,'chat');
+    ctx.embApi.key='mock';
+    const scope=ctx.captureMemoryScope(c.id);
+    const rebuild=ctx.rebuildMemoryVectors(scope,{onError:e=>errors.push(e)}).then(result=>{settled=true;return result});
+    await flush();
+    assert.equal(calls,successful+1);
+    assert.ok(db.get(scope.key+'::claim').until>Date.now()+119000);
+    await advance(30001);assert.equal(settled,false);assert.equal(errors.length,0);
+    await advance(59998);assert.equal(settled,false);
+    await advance(1);assert.equal(await rebuild,'failed');
+    assert.equal(errors.length,1);assert.equal(errors[0].category,'超时');
+    assert.match(errors[0].reason,/90 秒/);
+    await advance(180000);assert.equal(calls,successful+1);
+    const state=await ctx.vectorIndexStatus(scope);
+    assert.equal(state.ready,successful);assert.equal(state.failed,1);
+    assert.equal(state.pending.length,4-successful);
+    assert.equal(timers.size,0);assert.equal(db.get(scope.key+'::claim'),null);
+  }
 });
 
 test('concurrent requests isolate errors and reject malformed responses without retries', async () => {

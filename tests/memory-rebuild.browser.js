@@ -5,7 +5,7 @@ const { chromium } = require('/usr/local/lib/node_modules/playwright');
   const browser = await chromium.launch({headless:true});
   try {
     const context = await browser.newContext({serviceWorkers:'block'});
-    let calls=0, release, delayed=false, onEmbedding, failureStatus=0, slow=false, encoded=false;
+    let calls=0, release, delayed=false, onEmbedding, failureStatus=0, slow=false, encoded=false, timeoutAfter=Infinity;
     const vector=Array.from({length:1024},(_,i)=>i===0?0.25:-0.001);
     await context.route('**/*',async route=>{
       const url=route.request().url();
@@ -14,7 +14,7 @@ const { chromium } = require('/usr/local/lib/node_modules/playwright');
         calls++;
         if(failureStatus)return route.fulfill({status:failureStatus,json:{error:{message:'SECRET_KEY private input'}}});
         if(slow)await new Promise(resolve=>setTimeout(resolve,4200));
-        if(delayed)await new Promise(resolve=>{release=resolve;onEmbedding?.();});
+        if(delayed||calls>timeoutAfter)await new Promise(resolve=>{release=resolve;onEmbedding?.();});
         const request=route.request().postDataJSON();
         return route.fulfill({json:{object:'list',model:'bge-m3',data:[{object:'embedding',index:0,embedding:encoded||request.encoding_format!=='float'?'mock-encoded-vector':vector}],usage:{prompt_tokens:12,total_tokens:12}}}).catch(()=>{});
       }
@@ -46,6 +46,7 @@ const { chromium } = require('/usr/local/lib/node_modules/playwright');
     assert.match(await page.locator('#_nc_ok').evaluate(el=>el.parentElement.parentElement.textContent),/收费/);
     await page.locator('#_nc_ok').click();
     await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('重建进度'));
+    assert.match(await root.locator('[data-status]').textContent(),/单次请求最多等待 90 秒.*可点击取消重建/);
     await root.locator('[data-cancel]').click();
     await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('已取消'));
     if(release)release();
@@ -114,6 +115,29 @@ const { chromium } = require('/usr/local/lib/node_modules/playwright');
     });
     assert.equal(usageFailure.vector.length,1024);
     assert.deepEqual(usageFailure.errors,[]);
+    // Drive the real panel with a simulated clock and one success before timeout.
+    await page.evaluate(()=>{embApi.model='timeout-model';document.querySelector('.modal-mask').remove()});
+    await page.locator('#_chatmenu').click();await page.locator('#_mm_memory').click();
+    await page.clock.install();
+    await page.clock.pauseAt(new Date());
+    const beforeTimeout=calls;
+    timeoutAfter=calls+1;release=null;
+    const timeoutStarted=new Promise(resolve=>onEmbedding=resolve);
+    await root.locator('[data-rebuild]').click();await page.locator('#_nc_ok').click();
+    await timeoutStarted;onEmbedding=null;
+    await page.clock.runFor(30001);
+    assert.match(await root.locator('[data-status]').textContent(),/重建进度 1\/16.*90 秒.*取消重建/);
+    assert.equal(calls-beforeTimeout,2);
+    await page.clock.runFor(59999);
+    await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('本次重建已停止'));
+    const timeoutText=await root.locator('[data-status]').textContent();
+    assert.match(timeoutText,/当前可用 1\/16.*部分失败，成功索引已保留/);
+    assert.match(timeoutText,/请求超过 90 秒.*已停止后续请求，剩余 14 项未尝试/);
+    assert.match(timeoutText,/无自动重试.*服务端可能仍在处理已发出的请求并计费/);
+    await page.clock.runFor(180000);assert.equal(calls-beforeTimeout,2);
+    if(release)release();
+    timeoutAfter=Infinity;await page.clock.resume();
+    await page.evaluate(()=>{embApi.model='bad-model'});
     await page.evaluate(async()=>{
       getCharMemory(C().id).keyEvents=getCharMemory(C().id).keyEvents.slice(0,1);
       await dataDB.set(store._realKey('globalMemory'),globalMemory);
