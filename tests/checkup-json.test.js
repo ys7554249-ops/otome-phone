@@ -29,7 +29,7 @@ test('JSON parser tolerates trailing commas and rejects incomplete output', () =
 });
 
 test('checkup and phone generation pass the selected API into JSON requests', () => {
-  assert.match(html, /askAIJson\('只返回JSON',prompt,400,api,undefined,request\?\.signal\)/);
+  assert.match(html, /askAIJson\(context,prompt,600,api,undefined,request\?\.signal\)/);
   assert.match(html, /genPhoneContent\(charId,api\)/);
   assert.match(html, /\]}`,3000,api\)/);
 });

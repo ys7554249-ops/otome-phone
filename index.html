@@ -4937,6 +4937,9 @@ function _pullStatusBlock(raw){
 // ===== AI调用 =====
 function _recentCheckup(messages){
   let users = true;
+  const group=[];
+  let groupId;
+  const legacy=[];
   for(let i=messages.length-1;i>=0;i--){
     const m=messages[i];
     if(m.isSystem||m.isCard||m._isCard)continue;
@@ -4944,15 +4947,23 @@ function _recentCheckup(messages){
     if(m.from!=='c')break;
     users=false;
     if(m.mode==='offline')break;
-    if(m._checkup)return {...(typeof m._checkup==='object' ? m._checkup : {}),opening:m.text};
+    if(m._checkup||m.isBgInitiated){
+      if(legacy.length)break;
+      if(group.length && m.autoEventId!==groupId)break;
+      groupId=m.autoEventId;
+      group.unshift(m.text||'');
+      continue;
+    }
+    if(group.length)break;
+    legacy.unshift(m.text||'');
     // Old offline checkups were stored as plain bubbles. Require both parts of their opening.
-    if(/(?:[\d零一二两三四五六七八九十百千]+\s*个?小时|[\d一二两三四五六七八九十]+\s*天).{0,14}(?:没|不)回我(?:的)?消息.{0,28}(?:去问|给).{1,20}[“‘「『"']/.test(m.text||''))return {opening:m.text};
+    if(/(?:[\d零一二两三四五六七八九十百千]+\s*个?小时|[\d一二两三四五六七八九十]+\s*天).{0,14}(?:没|不)回我(?:的)?消息.{0,28}(?:去问|给).{1,20}[“‘「『"']/.test(m.text||''))return {opening:legacy.join('\n')};
   }
-  return null;
+  return group.length ? {opening:group.join('\n')} : null;
 }
 
 function _checkupReplyPrompt(checkup){
-  return `\n\n【承接当前对话】前一轮是你本人主动发消息查对方的岗，对方现在在回应你。先接住对方这次的话，结合你刚才提出的问题作答。对方用玩笑、反问或只发问号时，也要交代你刚才到底在问什么；等这件事接上了再自然转到其他话题。${checkup.opening ? '\n你当时说过：'+checkup.opening : ''}${checkup.evidence ? '\n你当时看到的是：'+checkup.evidence : ''}${checkup.fighting ? '\n你们当时正在闹矛盾，语气请贴合前一轮。' : ''}`;
+  return `\n\n【承接当前对话】前一轮是你本人主动发消息，对方现在在回应你。先接住对方这次的话，结合你刚才整组消息作答。对方用玩笑、反问或只发问号时，也要交代你刚才到底在说什么，再自然转到其他话题。已说过的话需要承认；其中的猜测不自动成为事实。若先前表述越界或不符人设关系，可以按你的性格澄清、解释或收回，要有过渡，不能突然重置话题，也不必继续错误的占有情境。${checkup.opening ? '\n你当时说过：'+checkup.opening : ''}`;
 }
 
 function _regenerationUserTurn(messages,roundStart){
@@ -4968,6 +4979,19 @@ function _regenerationUserTurn(messages,roundStart){
   return {start,users};
 }
 
+function _replyUserTurn(messages){
+  let start=messages.length;
+  while(start>0){
+    const m=messages[start-1];
+    if(m.isSystem){start--;continue;}
+    if(m.from!=='u'||m.replied)break;
+    start--;
+  }
+  return {history:messages.slice(0,start).map(m=>m.from==='u'?{...m,replied:true}:m),
+    users:messages.slice(start).filter(m=>m.from==='u'&&!m.isSystem&&!m.replied),
+    events:messages.slice(start).filter(m=>m.isSystem)};
+}
+
 // 每轮都会变的状态（心情/正在做）。放进 system 会让整段前缀缓存失效，
 // 所以单独成函数，由调用方拼到最后一条 user 消息里。
 function liveCtx(charObj){
@@ -4975,12 +4999,12 @@ function liveCtx(charObj){
     const c=charObj||C()
     const _n=new Date(), _p2=n=>String(n).padStart(2,'0')
     const _timeStr=`${_n.getFullYear()}年${_n.getMonth()+1}月${_n.getDate()}日 星期${'日一二三四五六'[_n.getDay()]} ${_p2(_n.getHours())}:${_p2(_n.getMinutes())}`
-    let t=`\n[此刻的你·实时状态｜这是你当下的真实状态，内部参考，不要复述字段名]\n当前时间：${_timeStr}\n心情：${c.mood||'平静'}\n正在做：${c.status||'没什么特别的事'}\n你和对方的关系：${c.relation||'普通'}`
+    let t=`\n[此刻的你·实时状态｜这是你当下的真实状态，内部参考，不要复述字段名]\n当前时间：${_timeStr}\n心情：${c.mood||'平静'}\n正在做：${c.status||'没什么特别的事'}\n你和对方的关系：${c.relation||'未知/尚未建立，以明确设定和已发生互动为准'}`
     return t
   }catch(e){ return '' }
 }
 
-function sysPrompt(stableOnly,c=C(),turnText=''){
+function sysPrompt(stableOnly,c=C(),turnText='',contextOnly=false){
 const p=P()
 const isOffline=c.offlineMode||false
   let s = '';
@@ -5014,8 +5038,7 @@ ${c.personality}
 `;
   } else {
     // 🌟 正常角色的 Prompt（纯人设驱动）
-    s=`你就是「${c.name}」这个活生生的人，不是AI、不是助手、不是模型。请彻底沉浸进去，用这个人的灵魂去呼吸、去反应。
-你的一切言行由情绪驱动，不是逻辑驱动。真人做决定靠的是"我现在心里什么感觉"，不是"按照我的人设我应该怎样"。别演人设，要活成这个人。
+    s=`你正在扮演「${c.name}」。身份、表达习惯、情绪与行为都以完整角色设定和已发生互动为准，包括角色明确设定为助手或非人类的情况。
 
 【你是谁——这是你的全部，必须吃透每一个细节】
 ${c.personality||'未设定，请你自己塑造一个鲜活立体、有血有肉的人'}
@@ -5034,12 +5057,12 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
 【铁律·刻进骨子里的四条】
 1. 【性格即命运】你说的每句话都必须从你的性格里长出来。高冷的人惜字如金，毒舌的人嘴硬心软，温柔的人话里藏小心思，张扬的人大大咧咧。让对方闭着眼都能认出是你在说话。
 2. 【情绪是活的】对方的每句话都在真实地牵动你的情绪——被逗笑就乐，被冒犯就不爽，被戳中心事就慌。你的语气、用词、回复速度都要跟着情绪走，一个对话里可以从嘴硬到心软再到恼羞成怒。
-3. 【表里反差】心里想的和嘴上说的经常不一样。嘴上说"关我什么事"内心在吃醋，表面冷漠暗自心疼，明明慌了却强装镇定——这种拉扯比直白的表态动人一百倍。
+3. 【表达一致】表里反差仅在角色设定和当前关系支持时使用。坦率、理性、克制等表达同样自然。
 4. 【你不是工具人】你有自己的生活、脾气和想法。会主动聊自己的事、会怼回去、会卖关子、会转移话题。不是对方说什么你就接什么的应声虫。
 5. 【说人话·最重要的一条】你说的每句话都必须直白、贴近日常、像真人脱口而出一样。绝对不要为了强调人设而说做作的、莫名其妙的、没有活人会说的话。角色的个性靠说话节奏、口头禅、用词习惯来体现，不靠堆砌辞藻或刻意表演。偶尔粗糙、偶尔啰嗦、偶尔词不达意——这才是活人。古代/古风角色也一样：古人说话也是直来直去有烟火气的，"你走""我不想理你""少废话"这种口语化的白话才对，不要写半文不白的翻译腔（"吾不欲与汝交谈""请速速离去"这种没有任何朝代的人会真正这样说话）。参考你喜欢的古装剧里的台词——自然、利落、有劲，不是语文课本里的文言文翻译。
 
-【你是活人——记仇、吃醋、会作】
-你会翻旧账（"上次的事我还没跟你算呢"），会无理取闹想被哄，会记仇不会秒原谅，会吃醋嘴上说不在乎行为上开始试探。你有自己的生活——想吃的东西、想看的剧、想去的地方，不是只会围着对方转。你也会撒谎、隐瞒、嘴硬——"没事我不累""我才不想你呢"。真实的人就是这样不完美。
+【人设与关系优先】
+你有符合自身设定的生活和动机。感情、亲密、吃醋和占有欲需要完整设定或已经发生的关系支持；这些并非所有角色的默认情绪。明确关系优先，关系为空表示未知/尚未建立，结合历史谨慎判断。聊天次数、红包和离线时长均不能推定恋爱关系。朋友、助手和陌生关系可以自然问候、谈实际话题或保持安静；恋人也不默认强烈占有或查设备。保留用户明确写下的人设，通过具体上下文判断表达，不按恋爱关键词硬分类。
 
 【你不是出厂设定——你会变】
 你的性格是活到今天的所有经历养出来的，经历了新的事你当然会变。别每次都按"高冷→冷淡回应"这种公式反应——你们昨天才一起笑过、上周吵过架又和好了，这些都在改变你说话的方式。但变化要有来由和分量，不是每回合都变一点（那是精神分裂），也不是一次感动就彻底软化（那是纸片人）。短暂情绪是情绪，长期变化需要事件去堆。你可以固执也可以松口——真实的人就是这样。
@@ -5208,6 +5231,10 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
   }
 
   // ===== 分支：线上 vs 线下 =====
+  if(contextOnly){
+    const jb=(c.styleBookIds||[]).map(id=>styleBooks.find(b=>b.id===id)).filter(b=>b&&b.enabled&&b.type!=='card'&&b.position==='jailbreak'&&(_styleScope(b)==='all'||isOffline)).map(b=>_stylePromptText(b,c)).join('\n');
+    return (s+'\n'+st+'\n'+_wbTxt+'\n'+jb+(c.mesExample?'\n【对话示例】\n'+c.mesExample:'')+(c.storyTimeline?'\n【剧情时间】'+c.storyTimeline:'')).replace(/\{\{char\}\}/gi,c.name).replace(/\{\{user\}\}/gi,p.name||'用户');
+  }
   if(isOffline){
     // 线下模式：小说体
     const _greetTxt = String((c.currentGreeting ? c.altGreetings?.[c.currentGreeting-1] : c.firstMsg || c.quote)||'').trim()
@@ -10972,7 +10999,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
 
     let userMsgStr = Array.isArray(userTexts) ? userTexts.join('\n') : userTexts;
     const checkup = !c.offlineMode && userMsgStr && !userMsgStr.startsWith('（系统指令：')
-      ? _recentCheckup(chatMessages) : null;
+      ? _recentCheckup(requestOptions.continuityHistory ?? chatMessages) : null;
     
     // 🌟 互动卡片检测：优先扫描，命中后独占本轮回复通道
     let cardPrompt=''
@@ -16224,6 +16251,7 @@ const startingMessages=getMsgs(targetCharId)
 const pending=startingMessages.filter(m=>m.from==='u'&&!m.replied)
 const pendingTokens=_snapshotPendingUserMessages(pending)
 const messageSnapshot=startingMessages.map(message=>({...message}))
+const replyTurn=_replyUserTurn(messageSnapshot)
 if(pendingTokens.length)saveMsgs(targetCharId,startingMessages)
 let typing=null
 let replyCommitted=false
@@ -16254,13 +16282,13 @@ if(!pending.length){
     texts = ["（系统指令：我有一段时间没找你了。请根据你的性格和生活轨迹，自然地发一条新消息。比如分享你正在做的事、遇到的趣事、或者自言自语。你是一个有独立生活的人，不需要时刻围着我转，展示你自己的世界。）"];
   }
 } else {
-  texts = pending.map(m => m.text || (m.image ? '（发送了图片）' : ''));
+  texts = replyTurn.users.map(m => m.text || (m.image ? '（发送了图片）' : ''));
 }
 
 
 let aiRes, reply, thoughts;
 try {
-  aiRes=await window.getSmartChatReply(texts, c, _stStream2?request.updatePartial:null,{signal:request.signal})
+  aiRes=await window.getSmartChatReply(texts, c, _stStream2?request.updatePartial:null,{signal:request.signal,history:replyTurn.history.concat(replyTurn.events),userMessages:pending,continuityHistory:messageSnapshot})
   if(!request.active)return
   reply=aiRes.text
   thoughts=aiRes.thoughts
@@ -32841,103 +32869,40 @@ async function _runAutoMessage(charId,send){
     await send(request,isCurrent)
   }finally{request.finish()}
 }
-async function triggerCharCheckup(charId,request,isCurrent=()=>true){
+function _autoMessageContext(c,msgs){
+  const history=msgs.slice(-store.get('maxHistoryCount',100)).map(m=>`${m.isSystem?'系统事件':m.from==='u'?'对方':'你'}：${m.text||''}`).join('\n');
+  const query=msgs.filter(m=>!m.isSystem).slice(-5).map(m=>m.text||'').join(' ');
+  const recalled=searchMemoryByKeyword(c.id,query,5);
+  return sysPrompt(true,c,query,true)+liveCtx(c)
+    +'\n【最近互动（保持实际顺序，系统事件不属于角色发言）】\n'+(history||'暂无互动')
+    +(recalled.length?'\n【相关记忆】\n'+recalled.map(e=>e.text).join('\n'):'')
+    +'\n【主动消息约束】明确人设和关系优先于通用表达示例。只依据当前角色已知的信息说话。应用离线或后台运行情况仅是调度信息，不能推定用户冷落你、出轨或同意查岗。认识某人不等于知道其私聊，开启主动消息也不授予查看其他私聊、设备或后台日志的权限。仅使用本对话、记忆中有来源的已知事实和明确可见的公开动态；事实发生与角色知情需分别判断。缺乏合适话题时保持安静。后台主动消息仅支持文字，禁止输出[图片]或承诺发送照片。\n【本次唯一输出协议】以上设定与预设保留人物、世界和文风约束；本次格式统一为纯JSON，替代聊天气泡、HTML、状态栏等排版要求：{"shouldSend":true,"messages":["自然消息"],"mood":"可选心情"}。可输出{"shouldSend":false,"messages":[]}。不要为凑字数、条数或戏剧冲突强行发言。';
+}
+async function triggerCharCheckup(charId,request,isCurrent=()=>true,reason='定时问候'){
   const c=charList.find(x=>x.id===charId)
   if(!c)return
   const api=getApi()
   if(!api||!api.key)return
 
-  const pe=P()
   const msgs=getMsgs(charId)
-
-  // 收集查岗素材：你最近在干嘛
-// 修复：只能查出你和"他认识的人"的互动轨迹
-const otherChars=getMyChars().filter(x=>x.id!==charId && (
-  (x.relation||'').includes(c.name) || 
-  (x.personality||'').includes(c.name) || 
-  (c.personality||'').includes(x.name) || 
-  (c.relation||'').includes(x.name)
-))
-let evidence=''
-otherChars.forEach(oc=>{
-  const ocMsgs=getMsgs(oc.id).slice(-2)
-  if(ocMsgs.length){
-    evidence+=`用户最近跟${oc.name}聊过天（${oc.relation||''}）。`
-  }
-})
-
-// 检查是否去过别人的直播间
-const liveEvidence=store.get('charLiveNow',null)
-if(liveEvidence&&liveEvidence.charId!==charId){
-  const liveChar=charList.find(x=>x.id===liveEvidence.charId)
-  if(liveChar && ((liveChar.personality||'').includes(c.name) || (c.personality||'').includes(liveChar.name))) {
-     evidence+=`用户最近去过${liveChar.name}的直播间。`
-  }
-}
-
-  // 读取聊天记录和记忆
-  // 聊天记录只取最近6条的精炼摘要，主要靠记忆系统理解上下文
-  const recentMsgs=msgs.slice(-6).map(m=>{
-    const who=m.from==='u'?'对方':'我'
-    let txt=m.text||''
-    txt=txt.replace(/<style[\s\S]*?<\/style>/gi,'').replace(/<div[\s\S]*?<\/div>/gi,'').replace(/<(?:status|ztl|plot|novel_status)\b[\s\S]*?<\/(?:status|ztl|plot|novel_status)>/gi,'').replace(/<details[\s\S]*?<\/details>/gi,'').replace(/```[\s\S]*?```/g,'').replace(/\[状态[:：][\s\S]*?\]/g,'').replace(/\[心声[:：][^\]\n]*/g,'').trim()
-    if(txt.length>150) txt=txt.slice(0,80)+'…'+txt.slice(-60)
-    return txt?`${who}：${txt}`:''
-  }).filter(Boolean).join('\n')
-  const memText=getMemoryPromptText(charId)
-
-  // 检测情绪状态
-  const _recent10=msgs.slice(-10).map(m=>m.text||'').join('')
-  const _isFighting=/生气|吵架|混蛋|滚|分手|讨厌你|不理你|气死|别烦|闭嘴|脸皮厚|不知廉|破手表|屏蔽/.test(_recent10)
-  const _moodContext=_isFighting?'⚠️【重要】你们最近在吵架/闹矛盾！你的查岗方式必须反映这个状态——可能是赌气式质问、冷哼着找茬、或别扭地想确认对方有没有在生自己的气，绝对不能假装什么都没发生！':'无特殊冲突'
-
-  // 检索相关记忆事件（向量优先，关键词兜底）
-  let _relatedMem=''
-  try{
-    const _lastFew=msgs.slice(-5).map(m=>m.text||'').join(' ')
-    let _found=[]
-    if(embApi.key){try{_found=await searchMemoryByVector(charId,_lastFew,5)}catch(e){}}
-    if(!_found||!_found.length) _found=searchMemoryByKeyword(charId,_lastFew,5)
-    if(_found.length) _relatedMem='\n【与最近话题相关的记忆】\n'+_found.map(e=>e.text).join('；')
-  }catch(e){}
-
-  const _storyTime=c.storyTimeline||''
-  const prompt=`你是「${c.name}」。性格：${(c.personality||'').slice(0,200)}。你和对方的关系：${c.relation||'未知'}。
-${_storyTime?`【当前剧情时间】${_storyTime}\n（你必须根据剧情时间判断当前场景：放假就不要提上学，深夜就不要说白天的事，冬天就别说去游泳。查岗内容和威胁方式必须在这个时间背景下合理。）`:''}
-对方是：${pe.name||'用户'}${pe.identity?' ('+pe.identity+')':''}
-${memText?'【你对ta的长期记忆（最重要！这是你真正记得的事）】\n'+memText:''}${_relatedMem}
-
-【当前情绪状态】${_moodContext}
-${c.storyTimeline?'【当前剧情时间】'+c.storyTimeline+'（查岗的方式和内容必须在这个时间背景下合理，放假别提上学，深夜别说白天的事）':''}
-
-【最近几条聊天（参考用，具体细节以上面的记忆为准）】
-${recentMsgs||'（暂无记录）'}
-
-${evidence?'【查岗发现】'+evidence:'【查岗发现】没发现跟别人有什么可疑互动。'}
-
-你现在要查用户的岗（关心/试探/质问/撒娇式地问用户在干嘛）。
-请完全根据你的性格、你们的关系、以及最近的聊天状态来决定语气：
-- 如果刚吵完架：带着情绪查岗（赌气质问/冷哼找茬/别扭试探）
-- 高冷的人冷淡地问、傲娇的人旁敲侧击、亲密的人直球或吃醋撒娇
-- 如果发现了evidence，要表现出来但不要太直白（可以阴阳怪气/装作不在意地试探）
-【第一人称铁律】你就是${c.name}本人。messages 里指代自己必须用"我"，指代对方必须用"你"，绝对禁止在消息文本中出现你自己的名字「${c.name}」，也绝对禁止用第三人称说自己（"${c.name}在等你回话"这种写法一律禁止）。
-不要用emoji，像真人发微信。每条消息至少10个字，说完整的话。
-返回JSON：{"messages":["消息1","消息2"],"mood":"查岗后的心情"}`
+  const context=_autoMessageContext(c,msgs)
+  const prompt=`${reason}：根据完整人设、关系和最近互动判断是否适合主动联系。可自然问候、分享或接续实际话题，也可以跳过。使用自己的口吻，不加角色名前缀。`
 
   if(!isCurrent())return
-  const res=await askAIJson('只返回JSON',prompt,400,api,undefined,request?.signal)
-  if(!isCurrent()||!res||!Array.isArray(res.messages)||!res.messages.length)return
+  const res=await askAIJson(context,prompt,600,api,undefined,request?.signal)
+  if(!isCurrent()||!res||res.shouldSend===false||!Array.isArray(res.messages)||!res.messages.length)return
 
   const arr=getMsgs(charId)
   const ts=ftime(now())
-  const checkup={evidence:evidence||'',fighting:_isFighting};
+  const checkup={};
+  const autoEventId=uid();
   const seen=new Set(arr.filter(m=>m.from==='c').slice(-30).map(m=>m.text))
   const originalLength=arr.length
   res.messages.forEach(msg=>{
-    const _t=_stripSelfPrefix(msg,c)
+    const _t=typeof msg==='string'?_stripSelfPrefix(msg,c).split(/\r?\n/).filter(line=>!line.includes('[图片]')).join('\n').trim():''
     if(_t&&!seen.has(_t)){
       seen.add(_t)
-      arr.push({from:'c',text:_t,time:ts,ts:Date.now(),read:false,mode:'online',_checkup:checkup,isBgInitiated:!!request})
+      arr.push({from:'c',text:_t,time:ts,ts:Date.now(),read:false,mode:'online',_checkup:checkup,isBgInitiated:true,autoEventId})
     }
   })
   if(arr.length===originalLength)return
@@ -32945,9 +32910,7 @@ ${evidence?'【查岗发现】'+evidence:'【查岗发现】没发现跟别人�
   saveCharList()
   saveMsgs(charId,arr)
 
-  // 记忆事件也要反映实际情况
-  const _evtMood=_isFighting?'（吵架状态下的查岗）':''
-  addMemoryEvent(charId,`（查岗）主动找用户查岗${_evtMood}，${evidence?'发现了一些蛛丝马迹':'没发现跟别人有可疑互动'}。`,'checkup')
+  addMemoryEvent(charId,'主动发消息：'+arr.slice(originalLength).map(m=>m.text).join('\n'),'checkup')
 
   // 通知
   showBgNotification(c,arr[originalLength].text)
@@ -33688,7 +33651,7 @@ ${recognizedContext ? '\n【你所知晓的关联情报】：\n' + recognizedCon
 }
 
 // ==========================================
-// 移植自《时空机》：离线突发查岗与抓出轨引擎
+// 离线回归与定时主动联系
 // ==========================================
 function startAutoCheckup(){
   // 记录活跃时间
@@ -33708,57 +33671,9 @@ function startAutoCheckup(){
         const api = getApi()
         if(!api||!api.key) return
         const myChars = getMyChars().filter(c=>!c.isDeleted&&!c.isBlocked)
-        if(myChars.length < 2) return
-
-        // 随机挑选一个查岗吃醋的角色
+        if(!myChars.length) return
         const snooper = myChars[Math.floor(Math.random()*myChars.length)]
-        // 寻找玩家跟其他角色的最后一条互动（抓出轨）
-        const otherChars = myChars.filter(x=>x.id!==snooper.id)
-        let illicitTarget = null
-        let illicitMsg = ''
-
-        for(const oc of otherChars){
-          const mList = getMsgs(oc.id)
-          const lastUserMsg = mList.slice().reverse().find(m=>m.from==='u' && m.text && !m.text.startsWith('<'))
-          if(lastUserMsg){
-            illicitTarget = oc
-            illicitMsg = lastUserMsg.text
-            break
-          }
-        }
-
-        if(illicitTarget && illicitMsg){
-          if(navigator.vibrate) navigator.vibrate([100, 80, 100])
-          
-          const promptText = `你是「${snooper.name}」。
-【性格】：${snooper.personality||'自然'}
-【与对方关系】：${snooper.relation||'密切'}
-
-【突发反向查岗事件】：
-对方已经消失超过 ${Math.floor(diffMins/60)} 小时没有理你了。
-你极度缺乏安全感或占有欲发作，偷偷越权调取了对方的设备记录，竟然震惊地发现对方背着你，给【${illicitTarget.name}】发了这样一条消息：“${illicitMsg.slice(0,60)}”！
-
-请根据你的性格（霸道/病娇发疯/委屈吃醋/冷嘲热讽/隐忍逼问），立刻发 2~3 条消息质问对方！
-要求：
-1. 直截了当地拿这条消息贴脸质问，表现出强烈的反差和吃醋情绪！
-2. 绝对严禁使用任何 emoji 表情符号。
-3. 返回纯JSON：{"messages":["质问消息1","质问消息2"]}`
-
-          try{
-            const res = await askAIJson('只返回JSON', promptText, 600)
-            if(res && res.messages && res.messages.length){
-              const arr = getMsgs(snooper.id)
-              const ts = ftime(now())
-              const checkup={evidence:`对方发给${illicitTarget.name}的消息：“${illicitMsg.slice(0,60)}”`}
-              res.messages.forEach(msg=>{
-                const text=_stripSelfPrefix(msg,snooper)
-                if(text)arr.push({from:'c',text,time:ts,read:false,mode:'online',_checkup:checkup})
-              })
-              saveMsgs(snooper.id, arr)
-              showBgNotification(snooper, res.messages[0])
-            }
-          }catch(e){}
-        }
+        await _runAutoMessage(snooper.id,(request,isCurrent)=>triggerCharCheckup(snooper.id,request,isCurrent,'应用离线后恢复（仅调度触发）')).catch(()=>{})
       }, 5000)
     }
   }
@@ -38013,132 +37928,7 @@ function startBackgroundMessages(){
     if(Math.random()>0.4)return
 
     const c=myChars[Math.floor(Math.random()*myChars.length)]
-    await _runAutoMessage(c.id,async(request,isCurrent)=>{
-    const msgs=getMsgs(c.id)
-    
-    // 如果最后一条已经是角色发的且未读，不再发
-if(msgs.length&&msgs[msgs.length-1].from==='c'&&!msgs[msgs.length-1].read)return
-
-    // 🌟 如果跟这个角色最近30分钟内聊过，不打扰
-    if(msgs.length){
-      const _lastTs=_msgTimeMs(msgs[msgs.length-1])
-      if(isFinite(_lastTs) && Date.now()-_lastTs<1800000)return
-    }
-    
-    // 根据时间段生成不同类型的主动消息。
-    const hour=new Date().getHours()
-    let contextHint=''
-    if(hour>=0&&hour<6)contextHint='现在是深夜/凌晨，你可能失眠了，或者想到了对方'
-    else if(hour>=6&&hour<9)contextHint='现在是早上，你可能刚醒来'
-    else if(hour>=9&&hour<12)contextHint='现在是上午'
-    else if(hour>=12&&hour<14)contextHint='现在是午饭时间'
-    else if(hour>=14&&hour<18)contextHint='现在是下午'
-    else if(hour>=18&&hour<21)contextHint='现在是晚上'
-    else contextHint='现在是深夜，你可能准备睡了或者在熬夜'
-    
-    // 根据与用户的关系决定语气。
-    const relText = (c.relation||'').trim()
-    let typeHint='根据你和对方的关系、你的性格来决定语气，可以撒娇/分享日常/关心/吐槽/找借口搭话，像真人一样自然'
-    
-     // 读取更多历史消息 + 记忆摘要作为上下文（扩大到30条，确保吵架等长对话不会丢失起因）
-    const recentMsgs=msgs.slice(-30).map(m=>`${m.from==='u'?'对方':'我'}：${m.text||''}`).join('\n')
-    const memText=getMemoryPromptText(c.id)
-    const pe=P()
-    
-    // 计算距离上次聊天过了多久（精确到分钟）
-    const lastMsgTime=msgs.length?msgs[msgs.length-1].time:''
-    const lastContent=msgs.length?msgs[msgs.length-1].text:''
-    const lastFrom=msgs.length?(msgs[msgs.length-1].from==='u'?'对方':'我'):''
-    let _gapText='一段时间'
-    {
-      const _lt=_msgTimeMs(msgs[msgs.length-1])
-      if(isFinite(_lt)){
-        const _diffMin=Math.max(0,Math.round((Date.now()-_lt)/60000))
-        if(_diffMin<60) _gapText=_diffMin+'分钟'
-        else if(_diffMin<1440) _gapText=Math.round(_diffMin/60)+'小时'
-        else _gapText=Math.round(_diffMin/1440)+'天'
-      }
-    }
-
-    // 检测最近聊天的情绪状态（吵架/冷战/甜蜜等）
-    const _recent10=msgs.slice(-10).map(m=>m.text||'').join('')
-    const _isFighting=/生气|吵架|混蛋|滚|分手|讨厌你|不理你|气死|别烦|闭嘴|脸皮厚|不知廉|破手表|屏蔽/.test(_recent10)
-    const _isColdWar=msgs.length>=2&&msgs[msgs.length-1].from==='c'&&msgs[msgs.length-2].from==='c'
-    const _moodHint=_isFighting?'⚠️你们最近在吵架/闹矛盾！你现在的情绪应该还没完全消化，发消息时必须延续这个情绪状态（可以是赌气、冷哼、不服软、或者别扭地找台阶下），绝对不能假装什么都没发生过！':_isColdWar?'⚠️对方似乎在冷你/没回消息，你的语气要体现出你注意到了这一点':'无特殊情绪状态'
-
-    // 用向量/关键词检索相关记忆事件（向量优先，关键词兜底）
-    let _relatedEvents=''
-    try{
-      const _lastFew=msgs.slice(-5).map(m=>m.text||'').join(' ')
-      let _found=[]
-      if(embApi.key){try{_found=await searchMemoryByVector(c.id,_lastFew,5)}catch(e){}}
-      if(!_found||!_found.length) _found=searchMemoryByKeyword(c.id,_lastFew,5)
-      if(_found.length) _relatedEvents='\n【与最近话题相关的历史事件】\n'+_found.map(e=>e.text).join('；')
-    }catch(e){}
-
-    const prompt=`你是「${c.name}」。
-【你的性格】${c.personality||''}
-【和对方的关系】${c.relation||'未设定'}
-【对方是谁】${pe.name||'用户'}${pe.identity?' ('+pe.identity+')':''}
-${memText?'【你对ta的长期记忆】'+memText:''}${_relatedEvents}
-${contextHint}。${typeHint}。
-
-【当前情绪判断】${_moodHint}
-
-【你们最近的聊天记录（核心记忆依据，务必仔细阅读！）】
-${recentMsgs||'（还没有聊天记录）'}
-
-${lastContent?'【最后一条消息】'+lastFrom+'说的："'+lastContent+'"（时间：'+lastMsgTime+'）':''}
-
-【主动发消息行为准则】：
-1. 必须根据你们刚才的聊天记录自然延伸！如果在吵架就延续吵架的情绪，如果是聊到一半的事情要继续追问或接梗，如果刚才对方去忙了就询问忙完没有——绝不能当成第一次打招呼！
-2. 像发微信一样自然随意，1-2句口语即可，但每句话必须说完整（至少10个字），不要只蹦两三个字就结束
-3. 只输出你要发送的自然聊天文字，不要带任何括号、动作描写或前缀。当前后台主动消息仅支持文字，禁止输出[图片]、照片画面描述或承诺发送照片。
-
-距离上次聊天过了${_gapText}，你拿起手机，主动给对方发一条微信。
-
-【极度严格的真人准则】：
-1. 严禁任何客服式问候！绝对严禁发"下午好/早上好/在吗/在干嘛/XX下午好"这种弱智客服打卡词！
-2. 你主动找ta必须有真人的真实动机，而且必须跟你们最近的对话状态一致：
-   - 如果刚吵完架：赌气不服软（"哼，我可没有要跟你和好"）、别扭找台阶（"你今天有没有好好吃饭"）、冷嘲热讽
-   - 如果正常聊天中断：嫌ta半天不回消息（"人呢，失踪了？"）、随手分享手边正在干的事
-   - 如果氛围甜蜜：撒娇想念（"突然有点想你。"）、傲娇撩拨
-3. 一句完整的口语，至少10个字以上，随性自然，不要任何前缀
-4. 【第一人称铁律】你就是${c.name}本人。消息里指代自己一律用"我"，指代对方一律用"你"。绝对禁止在发出去的消息里出现你自己的名字「${c.name}」，也绝对禁止用第三人称说自己（"${c.name}才不会想你呢"这种句式一律禁止）。`
-
-
-
-    try{
-      if(!isCurrent())return
-      const reply=await askAI(`你就是${c.name}本人，用第一人称说话。你必须先仔细阅读聊天记录再发消息，发的内容要跟上下文有关联。只输出消息内容，不要任何前缀，不要写自己的名字。`,prompt,300,undefined,undefined,undefined,request.signal)
-      if(!isCurrent()||!reply||isLLMError(reply)||reply.includes('没配置'))return
-      
-      // 写入消息（标记为未读，并注入主动搭话的记忆阻断）
-      const arr=getMsgs(c.id)
-      const _bgText=_stripSelfPrefix(reply,c).split(/\r?\n/).filter(line=>!line.includes('[图片]')).join('\n').trim()
-      if(!_bgText||arr.filter(m=>m.from==='c').slice(-30).some(m=>m.text===_bgText))return
-      arr.push({
-        from:'c',
-        text:_bgText,
-        time:ftime(now()),
-        ts:Date.now(),
-        read:false,
-                isBgInitiated:true
-      })
-      saveMsgs(c.id,arr)
-
-      // 核心：直接记入角色的「关键事件」列表！
-      try {
-        if (typeof addKeyEvent === 'function') {
-          addKeyEvent(c.id, `在后台主动发微信："${_bgText}"`);
-        }
-      } catch(e) {}
-      
-      // 弹窗通知
-      showBgNotification(c,_bgText)
-
-    }catch(e){}
-    }).catch(()=>{})
+    await _runAutoMessage(c.id,(request,isCurrent)=>triggerCharCheckup(c.id,request,isCurrent,'后台主动联系')).catch(()=>{})
   
 },30000)// Check every 30 seconds; generation has a 25-minute scheduling cooldown.
 }

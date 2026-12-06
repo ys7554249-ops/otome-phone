@@ -374,7 +374,7 @@ test('regeneration reconnects a saved legacy checkup across gift notices without
   assert.deepEqual(texts, [list[2].text, list[4].text]);
   await ctx.window.getSmartChatReply(texts, c, null, { history: list.slice(0, turn.start), userMessages: turn.users });
   assert.ok(sent.some(m => m.role === 'assistant' && m.content === opening));
-  assert.match(sent.at(-1).content, /你本人主动发消息查对方的岗/);
+  assert.match(sent.at(-1).content, /你本人主动发消息/);
   assert.match(sent.at(-1).content, /方亦楷/);
   assert.doesNotMatch(JSON.stringify(sent), /后来聊了别的|奶茶只有一杯/);
 });
@@ -389,7 +389,8 @@ test('new checkup context is used for the next direct reply and stops after that
   const list = [{ from: 'c', text: '刚才在跟谁聊天？', _checkup: { evidence: '给另一个角色发的消息' } }];
   messages.set(c.id, list);
   await ctx.window.getSmartChatReply('？', c);
-  assert.match(last, /给另一个角色发的消息/);
+  assert.match(last, /刚才在跟谁聊天/);
+  assert.doesNotMatch(last, /给另一个角色发的消息/);
   list.push({ from: 'u', text: '？', replied: true }, { from: 'c', text: '问你在干嘛。' });
   await ctx.window.getSmartChatReply('今天去哪？', c);
   assert.doesNotMatch(last, /承接当前对话|给另一个角色发的消息/);
