@@ -6156,11 +6156,15 @@ async function genImage(prompt,opts){
   for(const rid of wanted){
     try{
       const rp=await _refToPayload(rid)
-      if(rp)refs.push(rp)
-    }catch(e){console.log('读取参考图失败:',e)}
+      if(!rp)throw new Error('参考图不可用')
+      refs.push(rp)
+    }catch(e){
+      console.log('读取参考图失败:',e)
+      alert('读取参考图失败，请检查参考图后重试')
+      return null
+    }
   }
   const ref=refs[0]||null
-  if(wanted.length&&!ref)console.log('参考图不可用，按普通文生图处理')
   const refStrength=Math.min(.9,Math.max(.2,parseFloat(opts.strength||P().refStrength||.55)||.55))
   try{
     const isNAI=imgApi.provider==='novelai'
@@ -6285,20 +6289,10 @@ async function genImage(prompt,opts){
     } else {
       // ===== OpenAI 兼容生图 =====
 const isGptImage = (imgApi.model||'').startsWith('gpt-image')
-const _pickImg=d=>{
-  const item=d&&d.data&&d.data[0]
-  if(!item)return null
-  if(item.b64_json)return 'data:image/png;base64,'+item.b64_json
-  if(item.base64)return 'data:image/png;base64,'+item.base64
-  if(item.url)return item.url
-  return null
-}
 const _editSize=(imgApi.size||'').match(/^(1024x1024|1536x1024|1024x1536|auto)$/)?imgApi.size:''
-const _forceEdit=!!opts.forceEdit||imgApi.refMode==='edit'
 
-// 有参考图：优先 /images/edits 图生图；非强制模式下失败会退回纯文生图
-if(ref&&(_forceEdit||isGptImage)){
-  let editFailed=false
+// 有参考图时始终使用 edits，失败即终止。
+if(ref){
   try{
     const fd=new FormData()
     fd.append('model',imgApi.model||'gpt-image-1')
@@ -6315,26 +6309,21 @@ if(ref&&(_forceEdit||isGptImage)){
       headers:{'Authorization':'Bearer '+imgApi.key},
       body:fd
     })
-    if(er.ok){
-      const eurl=_pickImg(await er.json())
-      if(eurl)return eurl
-      editFailed=true
-      console.log('参考图生图：edits 返回无图片')
-    }else{
-      editFailed=true
+    if(!er.ok){
       const errText=await er.text().catch(()=>'')
       console.log('参考图生图(edits)失败:',er.status,errText.slice(0,300))
-      if(_forceEdit){
-        alert('参考图生图失败: '+er.status+'\n'+errText.slice(0,300))
-        return null
-      }
+      alert('参考图生图失败: '+er.status+'\n'+errText.slice(0,300))
+      return null
     }
+    const eurl=await imageResponseUrl(er)
+    if(eurl)return eurl
+    alert('参考图生图接口没有返回可识别的图片')
+    return null
   }catch(e){
-    editFailed=true
     console.log('参考图生图异常:',e)
-    if(_forceEdit){alert('参考图生图异常: '+e.message);return null}
+    alert('参考图生图异常: '+e.message)
+    return null
   }
-  if(editFailed)console.log('该接口不支持参考图生图，改用纯文生图')
 }
 
 const bodyObj={
@@ -6708,27 +6697,60 @@ function refListOf(opts){
 // Chat photos use identity references only when the character is in the shot.
 function chatPhotoRequest(desc,charId,structured={}){
   const text=(desc||'').replace(/^\[图片\]\s*/,'').trim()
-  const explicitPerson=/自拍|角色出镜|本人出镜|我的近照|我的照片|我的穿搭|\bselfie\b|\bself portrait\b/i.test(text)
-  const negatedPerson=/不(?:要|是)?自拍|没有人物|无人(?:物)?|纯场景|\bno people\b|\bwithout people\b/i.test(text)
+  const explicitPerson=/自拍|角色出镜|本人出镜|近照|人像|半身|全身|合照|穿搭|我(?:的照片|坐|站|穿|靠|躺)|男人|女人|男生|女生|脸庞|眼眸|面容|\bselfie\b|\b(?:self[ -]?)?portrait\b|\bfull body\b/i.test(text)
+  const negatedPerson=/不(?:要|是)?自拍|非自拍|没有人物|无人(?:物)?|纯场景|\bno people\b|\bwithout people\b/i.test(text)
   const hasCharacter=structured.subject==='character'?true:structured.subject==='scene'?false:
     typeof structured.hasCharacter==='boolean'?structured.hasCharacter:!negatedPerson&&(!text||explicitPerson)
   const c=charList.find(x=>x.id===charId)||{}
   const profile=c.gender||c.personality||''
   const gender=/女|female/i.test(profile)?'1girl':/男|\bmale\b/i.test(profile)?'1boy':'1person'
-  const base=imgApi.provider==='novelai'?'masterpiece, best quality':'realistic photography, high detail, natural lighting'
+  const base=imgApi.provider==='novelai'?'masterpiece, best quality':hasCharacter&&charRef(charId)?'high detail, preserve the visual style of the reference image':'realistic photography, high detail, natural lighting'
   // Discard unstructured model tags for scene-only shots: they may force a portrait.
   const content=structured.prompt&&(hasCharacter||structured.subject==='scene'||structured.hasCharacter===false)
     ? structured.prompt : (text||'自拍')
   const refs=hasCharacter?[charRef(charId)]:[]
   if(hasCharacter&&structured.includePersona===true)refs.push(personaRef())
   const prompt=`${base}, ${content}, ${hasCharacter?gender+', natural pose':'no people, no portraits'}, single natural candid photo, no collage, no captions, no watermark`+
-    (hasCharacter?' . Use reference images only for character identity and facial appearance. Create a new setting and composition. Do not copy the reference background or display the reference image inside a screen, frame or inset.':'')
+    (hasCharacter?' . Use reference images only for character identity and facial appearance. Preserve facial proportions, eye color, hairstyle and rendering style of the reference. Create a new setting and composition. Do not copy the reference background or display the reference image inside a screen, frame or inset.':'')
   return {prompt,opts:{refs:refs.filter(Boolean),strength:c.refStrength}}
 }
 
-function chatPhotoHtml(message,radius='12px'){
+const chatPhotoRetries=new Set()
+async function regenerateChatPhoto(message,context){
+  if(!imgApi.key){showToast('请先配置生图接口');return}
+  const key=JSON.stringify([context,message])
+  if(chatPhotoRetries.has(key))return
+  const read=()=>context.groupId?getGroupMsgs(context.groupId):getMsgs(context.charId)
+  const write=arr=>context.groupId?saveGroupMsgs(context.groupId,arr):saveMsgs(context.charId,arr)
+  const original=JSON.stringify(message)
+  if(!read().some(m=>JSON.stringify(m)===original)){showToast('原消息已变更，请重新打开图片');return}
+  chatPhotoRetries.add(key)
+  showToast('正在重新生成图片')
+  try{
+    const photo=chatPhotoRequest(message.text,context.charId)
+    const url=await genImage(photo.prompt,photo.opts)
+    if(!url){showToast('图片生成失败，可重试；原图已保留');return}
+    const image=await saveImage(url)
+    if(!image)throw new Error('图片保存失败')
+    const arr=read(),idx=arr.findIndex(m=>JSON.stringify(m)===original)
+    if(idx<0){showToast('原消息已变更，已停止替换');return}
+    arr[idx].image=image
+    delete arr[idx].imageError
+    write(arr)
+    if(context.groupId?store.get('activeGroupId')===context.groupId&&document.getElementById('_gcmsgs'):activeCharId===context.charId&&document.getElementById('_msglist'))render(context.groupId?'groupchat':'chat')
+    showToast('图片已重新生成')
+  }catch(e){showToast(e.message||'图片生成失败，可重试')}
+  finally{chatPhotoRetries.delete(key)}
+}
+
+function chatPhotoHtml(message,radius='12px',context){
   const desc=(message.text||'').replace(/^\[图片\]\s*/,'').trim()
-  if(!message.image)return `<div class="_chat-photo" style="border-radius:${radius};padding:24px;max-width:240px" role="status">${message.imageError?'图片生成失败':'图片尚未生成'}</div>`
+  const retry=context&&message.from!=='u'
+  if(!message.image){
+    const retryId='_photoretry_'+uid()
+    if(retry)setTimeout(()=>{const button=document.getElementById(retryId);if(button)button.onclick=async()=>{button.disabled=true;try{await regenerateChatPhoto(message,context)}finally{button.disabled=false}}},0)
+    return `<div class="_chat-photo" style="border-radius:${radius};padding:24px;max-width:240px" role="status">${message.imageError?'图片生成失败':'图片尚未生成'}${retry?`<button class="btn-sub" id="${retryId}">重新生成</button>`:''}</div>`
+  }
   const id='_chatphoto_'+uid(),src=message.image
   setTimeout(async()=>{
     const el=document.getElementById(id)
@@ -6737,7 +6759,8 @@ function chatPhotoHtml(message,radius='12px'){
     if(!url){el.alt='图片加载失败';return}
     el.src=url
     el.onclick=()=>showModal('查看图片',(body,close)=>{
-      body.innerHTML=`<img src="${escHtml(url)}" alt="${escHtml(desc||'聊天照片')}" style="width:100%;max-height:70vh;object-fit:contain"><button class="btn-main" data-download>下载</button><button class="btn-sub" data-close>关闭</button>`
+      body.innerHTML=`<img src="${escHtml(url)}" alt="${escHtml(desc||'聊天照片')}" style="width:100%;max-height:70vh;object-fit:contain"><button class="btn-main" data-download>下载</button>${retry?'<button class="btn-sub" data-regenerate>重新生成</button>':''}<button class="btn-sub" data-close>关闭</button>`
+      if(retry)body.querySelector('[data-regenerate]').onclick=()=>{close();regenerateChatPhoto(message,context)}
       body.querySelector('[data-close]').onclick=close
       body.querySelector('[data-download]').onclick=()=>downloadImage(src,'chat_img_'+Date.now()+'.png')
     })
@@ -13446,7 +13469,7 @@ if(_htmlCardHit){
       </div>
     </div>`
       }else if(txt.startsWith('[图片]') && !/<(?:status|ztl|plot|StatusBar)\b/i.test(txt)){
-        bubbleContent=chatPhotoHtml(m,radius)
+        bubbleContent=chatPhotoHtml(m,radius,{charId:c.id})
       }else if(_msgIsOffline(m)){
         // 线下小说模式：旁白/对话分离渲染
         // m.mode 是精确判断（新消息都会带）；老消息没 mode 时用"当前是线下模式且这条消息超过80字"作兜底
@@ -16119,7 +16142,7 @@ let bubbleStyle = isOnlySticker
         </div>`;
   }else if(txt.startsWith('[图片]')){
     const photoMessage=getMsgs(c.id).findLast(message=>message.text===text&&message.time===timeStr)
-    bubbleContent=chatPhotoHtml(photoMessage||{text},radius)
+    bubbleContent=chatPhotoHtml(photoMessage||{text},radius,{charId:c.id})
   }else if(/<(?:style|div|section|table|article|ul|ol|main|header|figure)\b[\s\S]*<\/(?:style|div|section|table|article|ul|ol|main|header|figure)\s*>/i.test(txt)){
       // HTML 互动卡片：本函数不做卡片渲染，交给主渲染器统一处理
       row.remove();
@@ -28052,7 +28075,7 @@ function renderGroupMsg(m,members,n,mode){
     }else if(msgText.startsWith('[图片]')){
      const info=msgText.replace('[图片]','').trim()
       const imgSrc=m.image||''
-      contentHtml=chatPhotoHtml(m)
+      contentHtml=chatPhotoHtml(m,'12px',{groupId:gid,charId:m.from})
       // Generate from this message's scene, without another LLM request.
       if(!imgSrc && !m.imageError && imgApi.key && m.from && m.from!=='u' && m.from!=='system'){
   const _m=m

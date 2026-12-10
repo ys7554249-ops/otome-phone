@@ -21,15 +21,15 @@ function setup() {
 }
 test('scene photos have zero references and no injected face/gender tags', () => {
   const { ctx } = setup();
-  for (const desc of ['刚退了游戏的电脑桌面，显示器散发着微光，旁边放着喝了一半的饮料和摘下来的耳机', '风景', '食物', '耳机', '没有人物的桌面', '普通旧描述']) {
+  for (const desc of ['刚退了游戏的电脑桌面，显示器散发着微光，旁边放着喝了一半的饮料和摘下来的耳机', '风景', '食物', '耳机', '没有人物的桌面', '普通旧描述', '没有人物的全身镜', '无人场景中的半身雕塑', '纯场景，不要自拍', 'no people, full body mirror', 'without people, portrait on a wall']) {
     const photo = ctx.chatPhotoRequest(desc, 'c');
     assert.equal(photo.opts.refs.length, 0);
     assert.doesNotMatch(photo.prompt, /1girl|1boy|1person|detailed face|looking at viewer|skin texture/);
   }
 });
-test('selfies including desk selfies and empty descriptions use identity references', () => {
+test('person descriptions and empty descriptions use identity references', () => {
   const { ctx } = setup();
-  for (const desc of ['自拍', '我坐在桌前自拍', '', '[图片]']) {
+  for (const desc of ['自拍', '我坐在桌前自拍', '半身照', '全身照', '我坐在桌前', '我站在窗边', '我穿着毛衣', '我靠在沙发上', '我躺在床上', '我的照片', '男人在看书', '女人在喝茶', '男生', '女生', '脸庞', '眼眸', '面容', 'selfie', 'self-portrait', 'portrait', 'full body', '', '[图片]']) {
     const photo = ctx.chatPhotoRequest(desc, 'c');
     assert.deepEqual(Array.from(photo.opts.refs), ['identity.png']);
     assert.match(photo.prompt, /1girl/);
@@ -65,10 +65,10 @@ test('pending and failed photos show honest placeholders without prompts', () =>
   assert.doesNotMatch(ctx.chatPhotoHtml({ text: '[图片] 私密生图思路' }), /私密生图思路/);
 });
 test('all four photo render paths share renderer and group completion captures original target', () => {
-  assert.match(html, /bubbleContent=chatPhotoHtml\(m,radius\)/);
-  assert.match(html, /bubbleContent=chatPhotoHtml\(photoMessage\|\|\{text\},radius\)/);
+  assert.match(html, /bubbleContent=chatPhotoHtml\(m,radius,\{charId:c.id\}\)/);
+  assert.match(html, /bubbleContent=chatPhotoHtml\(photoMessage\|\|\{text\},radius,\{charId:c.id\}\)/);
   assert.match(html, /uContent=chatPhotoHtml\(m,uRadius\)/);
-  assert.match(html, /contentHtml=chatPhotoHtml\(m\)/);
+  assert.match(html, /contentHtml=chatPhotoHtml\(m,'12px',\{groupId:gid,charId:m.from\}\)/);
   const group = html.slice(html.indexOf('// Generate from this message'), html.indexOf("}else if(msgText.startsWith('[语音]'))"));
   assert.doesNotMatch(group, /const gid=store|getSmartImagePrompt|activeCharId=/);
   assert.match(group, /latestArr\[i\]\.text===_m\.text/);
@@ -159,23 +159,33 @@ test('explicit photo requests and existing photo replies skip random extra photo
   assert.match(html, /用户明确要求只发照片、不要文字时，允许仅输出图片行/);
 });
 
-test('browser private and group photos show no prompt below image and keep ordinary text', {
+test('browser private and group photos regenerate through clicks and preserve messages on failure', {
   skip: !process.env.CHAT_PHOTO_BROWSER, timeout: 60000,
 }, async () => {
   const { chromium } = require('playwright');
   const browser = await chromium.launch({ headless: true });
   try {
+    const displayFailures = [];
     const page = await browser.newPage();
     await page.route('**/*', route => route.request().url() === 'http://photo.test/'
       ? route.fulfill({ contentType: 'text/html', body: html }) : route.abort());
     await page.goto('http://photo.test/', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => typeof _appBootstrapReady !== 'undefined' && _appBootstrapReady);
     await page.evaluate(() => {
-      imgApi.key = '';
-      charList = [{ id: 'photo-char', name: 'Photo', styleBookIds: [], worldBookIds: [] }];
+      imgApi.key = 'mock-only';
+      charList = [{ id: 'photo-char', name: 'Photo', refImg: 'identity.png', styleBookIds: [], worldBookIds: [] }];
       activeCharId = 'photo-char';
       const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="blue"/></svg>');
       window.photoFixture = { from: 'c', text: '[图片] 刚退了游戏的电脑桌面，显示器散发着微光', image, time: '12:00' };
+      window.photoCalls = [];
+      window.generatedPhoto = 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="green"/></svg>');
+      genImage = (prompt, opts) => {
+        window.photoCalls.push({ prompt, opts });
+        return new Promise((resolve, reject) => {
+          window.completePhoto = outcome => outcome === 'throw' ? reject(new Error('mock generation failure'))
+            : resolve(outcome === 'empty' ? '' : window.generatedPhoto);
+        });
+      };
       saveMsgs(activeCharId, [window.photoFixture, { from: 'c', text: '普通聊天仍然可见', time: '12:01' }]);
       render('chat');
     });
@@ -193,7 +203,76 @@ test('browser private and group photos show no prompt below image and keep ordin
       assert.equal(await page.locator('body').innerText().then(t => t.includes('刚退了游戏的电脑桌面')), false);
       assert.equal(await page.locator('body').innerText().then(t => t.includes('普通聊天仍然可见')), true);
       await photo.locator('img').click();
+      assert.equal(await page.locator('[data-regenerate]').count(), 1);
       await page.locator('[data-close]').click();
+
+      for (const desc of ['电脑桌面和耳机', '我坐在桌前的半身照']) {
+        for (const placeholder of [false, true]) {
+          await page.evaluate(({ mode, desc, placeholder }) => {
+            const message = { ...window.photoFixture, from: mode === 'group' ? 'photo-char' : 'c', text: '[图片] ' + desc };
+            if (placeholder) { delete message.image; message.imageError = true; }
+            const messages = [message, { from: message.from, text: '普通聊天仍然可见', time: '12:01' }];
+            if (mode === 'group') saveGroupMsgs('photo-group', messages);
+            else saveMsgs('photo-char', messages);
+            render(mode === 'group' ? 'groupchat' : 'chat');
+          }, { mode, desc, placeholder });
+          const readMessages = () => page.evaluate(mode => mode === 'group'
+            ? getGroupMsgs('photo-group') : getMsgs('photo-char'), mode);
+          const original = await readMessages();
+          const otherMode = await page.evaluate(mode => mode === 'group'
+            ? getMsgs('photo-char') : getGroupMsgs('photo-group'), mode);
+          for (const outcome of ['empty', 'throw', 'success']) {
+            const label = `${mode}/${desc}/${placeholder ? 'placeholder' : 'image'}/${outcome}`;
+            const callsBefore = await page.evaluate(() => window.photoCalls.length);
+            await page.waitForFunction(() => {
+              const el = document.querySelector('._chat-photo img, ._chat-photo button');
+              return el && typeof el.onclick === 'function';
+            });
+            if (placeholder) {
+              assert.match(await photo.innerText(), /图片生成失败/);
+              await photo.getByRole('button', { name: '重新生成' }).click();
+              assert.equal(await photo.locator('button').isDisabled(), true, label);
+            } else {
+              await photo.locator('img').click();
+              await page.locator('[data-regenerate]').click();
+            }
+            await page.waitForFunction(count => window.photoCalls.length === count + 1, callsBefore);
+            assert.deepEqual(await readMessages(), original, label + ': pending retains original');
+            const request = await page.evaluate(() => window.photoCalls.at(-1));
+            assert.deepEqual(request.opts.refs, desc === '电脑桌面和耳机' ? [] : ['identity.png'], label);
+            assert.ok(request.prompt.includes(desc), label);
+            await page.evaluate(outcome => window.completePhoto(outcome), outcome);
+            await page.waitForFunction(() => chatPhotoRetries.size === 0);
+            const saved = await readMessages();
+            if (outcome === 'success') {
+              assert.match(saved[0].image, /^img_/, label);
+              assert.notEqual(saved[0].image, original[0].image, label);
+              const expected = structuredClone(original);
+              expected[0].image = saved[0].image;
+              delete expected[0].imageError;
+              assert.deepEqual(saved, expected, label + ': only photo fields change');
+              assert.equal(await page.evaluate(async image => {
+                const response = await fetch(await loadImage(image));
+                return response.text();
+              }, saved[0].image), await page.evaluate(() => atob(window.generatedPhoto.split(',')[1])),
+              label + ': saved image content');
+              await page.waitForFunction(image => {
+                const el = document.querySelector('._chat-photo img');
+                return el && el.dataset.chimg === image && el.complete && el.naturalWidth > 0;
+              }, saved[0].image, { timeout: 5000 }).catch(async error => {
+                displayFailures.push(label + ': ' + error.message + '\n' + await photo.innerHTML());
+              });
+            } else {
+              assert.deepEqual(saved, original, label + ': failure retains entire history');
+              if (placeholder) assert.equal(await photo.locator('button').isEnabled(), true, label);
+              else assert.equal(await photo.locator('img').getAttribute('data-chimg'), original[0].image, label);
+            }
+            assert.deepEqual(await page.evaluate(mode => mode === 'group'
+              ? getMsgs('photo-char') : getGroupMsgs('photo-group'), mode), otherMode, label + ': other chat untouched');
+          }
+        }
+      }
     }
+    assert.deepEqual(displayFailures, [], 'regenerated photos must update the visible chat');
   } finally { await browser.close(); }
 });
