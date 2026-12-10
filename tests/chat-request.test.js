@@ -7,6 +7,8 @@ const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const helperSource = html.match(/const _chatRequestsInFlight=new Set\(\)[\s\S]*?(?=function saveMsgs\(cid,arr\)\s*\{)/);
 assert.ok(helperSource, 'chat request lifecycle helpers exist');
+const turnHelpersSource = html.match(/function _replyUserTurn\(messages\)[\s\S]*?(?=\/\/ 每轮都会变的状态)/);
+assert.ok(turnHelpersSource, 'chat turn selection helpers exist');
 
 function createHarness() {
   let uid = 0;
@@ -33,8 +35,27 @@ function createHarness() {
     bindStream:_bindChatStream,
     listeners:_chatRequestListeners
   }`, context);
-  return { api: context.api, messages };
+  vm.runInNewContext(`${turnHelpersSource[0]}\nglobalThis.turns={reply:_replyUserTurn,advance:_advanceUserTurn}`, context);
+  return { api: context.api, messages, turns: context.turns };
 }
+
+test('advancing after deleting the latest assistant reply keeps the preceding user turn in history', () => {
+  const { turns } = createHarness();
+  const history = [
+    { from: 'u', text: '我刚才告诉你我明天要面试', replied: true },
+    { from: 'c', text: '原来的回复' },
+    { from: 'is', text: '时间提示', isSystem: true },
+  ];
+
+  const advance = turns.advance(history);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(advance.history)), [
+    { from: 'u', text: '我刚才告诉你我明天要面试', replied: true },
+    { from: 'c', text: '原来的回复' },
+    { from: 'is', text: '时间提示', isSystem: true },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(advance.events)), []);
+});
 
 test('requests serialize per character while separate characters proceed independently', () => {
   const { api } = createHarness();

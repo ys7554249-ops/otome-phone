@@ -5043,6 +5043,10 @@ function _replyUserTurn(messages){
     events:messages.slice(start).filter(m=>m.isSystem)};
 }
 
+function _advanceUserTurn(messages){
+  return {history:messages.map(m=>m.from==='u'?{...m,replied:true}:m),events:[]};
+}
+
 // 每轮都会变的状态（心情/正在做）。放进 system 会让整段前缀缓存失效，
 // 所以单独成函数，由调用方拼到最后一条 user 消息里。
 function liveCtx(charObj){
@@ -16306,7 +16310,8 @@ const startingMessages=getMsgs(targetCharId)
 const pending=startingMessages.filter(m=>m.from==='u'&&!m.replied)
 const pendingTokens=_snapshotPendingUserMessages(pending)
 const messageSnapshot=startingMessages.map(message=>({...message}))
-const replyTurn=_replyUserTurn(messageSnapshot)
+const replyTurn=pending.length?_replyUserTurn(messageSnapshot):_advanceUserTurn(messageSnapshot)
+const requestHistory=replyTurn.history.concat(replyTurn.events)
 if(pendingTokens.length)saveMsgs(targetCharId,startingMessages)
 let typing=null
 let replyCommitted=false
@@ -16343,7 +16348,7 @@ if(!pending.length){
 
 let aiRes, reply, thoughts;
 try {
-  aiRes=await window.getSmartChatReply(texts, c, _stStream2?request.updatePartial:null,{signal:request.signal,history:replyTurn.history.concat(replyTurn.events),userMessages:pending,continuityHistory:messageSnapshot})
+  aiRes=await window.getSmartChatReply(texts, c, _stStream2?request.updatePartial:null,{signal:request.signal,history:requestHistory,userMessages:pending,continuityHistory:messageSnapshot})
   if(!request.active)return
   reply=aiRes.text
   thoughts=aiRes.thoughts
@@ -16867,13 +16872,20 @@ if(url){
       (async()=>{
         try{
           const lastTexts = processedLines.map(x=>x.text).join('\n')
+          const photoContext=getMsgs(targetCharId)
+            .filter(m=>!m.isSystem&&!m.isCard&&!m._isCard&&(m.from==='u'||m.from==='c'))
+            .slice(-Math.max(6,Math.min(40,store.get('maxHistoryCount',100))))
+            .map(m=>`${m.from==='u'?'对方':'我'}：${(m.text||'').slice(0,500)}`).join('\n')
           const _charGenderHint = ((c.gender||'')+(c.intro||'')).match(/女|她|少女|姑娘|女生|姐姐|妹妹|御姐/) ? '女性角色，prompt必须用1girl' : ((c.gender||'')+(c.intro||'')).match(/男|他|少年|男生|哥哥|弟弟/) ? '男性角色，prompt必须用1boy' : ''
           const decision = await askAIJson(
             '只返回JSON',
-            `你是${c.name}（${_charGenderHint || '性别未知'}），性格：${c.personality||''}。对方刚说：${texts.join('\n').slice(-400)}
+            `你是${c.name}（${_charGenderHint || '性别未知'}），性格：${c.personality||''}。
+【线上聊天上下文】
+${photoContext||'暂无历史对话'}
+对方本轮刚说：${texts.join('\n').slice(-400)}
 你刚才已发送的聊天内容：${lastTexts.slice(-400)}
-你觉得现在适合给对方发一张照片吗？比如自拍、风景、食物、今天的穿搭等等。
-如果适合，返回：{"send":true,"caption":"符合角色和上下文的一句自然聊天短句","desc":"照片画面描述，仅供生图","subject":"scene或character","prompt":"英文画面描述"}。caption必须是独立非空的口语对白，不带图片标记、动作描写或格式标签，不得复述desc/prompt或重复刚才已发送的对白；没有合适的新对白就send:false。用户明确要求仅图时也返回send:false，由原聊天回复满足请求。仅明确自拍或角色出镜时subject为character并加入对应性别与外貌tag；桌面、风景、食物、物件为scene，不加人物、脸部、皮肤或性别tag。角色性别提示仅适用于character。
+先结合完整聊天上下文判断对方此刻在聊什么、照片是否自然接得上。不要把本轮消息当成孤立句子，也不要突然发送与话题无关的自拍或图片。只有在对话确实适合时，才考虑发一张照片，比如正在聊到的自拍、风景、食物、今天的穿搭或相关物件。
+ 如果适合，返回：{"send":true,"caption":"符合角色和上下文的一句自然聊天短句","desc":"照片画面描述，仅供生图","subject":"scene或character","prompt":"英文画面描述"}。caption必须是独立非空的口语对白，不带图片标记、动作描写或格式标签，不得复述desc/prompt或重复刚才已发送的对白；没有合适的新对白就send:false。用户明确要求仅图时也返回send:false，由原聊天回复满足请求。仅明确自拍或角色出镜时subject为character并加入对应性别与外貌tag；桌面、风景、食物、物件为scene，不加人物、脸部、皮肤或性别tag。角色性别提示仅适用于character。
 如果不适合，返回：{"send":false}`,
             400
           )

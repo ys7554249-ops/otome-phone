@@ -100,6 +100,7 @@ async function proactivePhoto(decision, options = {}) {
   Object.assign(ctx, {
     c: { name: '角色', personality: '随性', gender: '女' }, targetCharId: 'c',
     texts: options.texts || ['你桌上有什么？'], processedLines: messages,
+    maxHistoryCount: options.maxHistoryCount,
     Math: Object.assign(Object.create(Math), { random: () => 0 }),
     store: { get: (k, d) => k === 'autoImageEnabled' ? true : saved.get(k) || d, set: (k, v) => saved.set(k, v) },
     getMsgs: () => structuredClone(messages), saveMsgs: (id, arr) => { messages = structuredClone(arr); },
@@ -114,17 +115,25 @@ async function proactivePhoto(decision, options = {}) {
   return { messages, calls, saved };
 }
 const photoDecision = { send: true, caption: '这桌子乱得我都看不下去了', desc: '电脑桌面和耳机', subject: 'scene', prompt: 'computer desk and headphones' };
-test('proactive photo keeps dialogue separate and saves text then image after existing dialogue', async () => {
-  const h = await proactivePhoto(photoDecision);
+test('proactive photo considers recent online chat context before deciding and saves text then image', async () => {
+  const history = [
+    { from: 'u', text: '你今天是不是又熬夜了', replied: true },
+    { from: 'c', text: '刚才在修电脑，屏幕又卡住了' },
+    { from: 'u', text: '你桌上有什么？', replied: true },
+    { from: 'c', text: '刚打完一局' },
+  ];
+  const h = await proactivePhoto(photoDecision, { messages: history, maxHistoryCount: 20 });
   assert.deepEqual(h.calls.map(c => c[0]), ['decision', 'image']);
   assert.match(h.calls[0][2], /"caption"/);
   assert.match(h.calls[0][2], /你桌上有什么/);
+  assert.match(h.calls[0][2], /你今天是不是又熬夜了[\s\S]*刚才在修电脑/);
+  assert.match(h.calls[0][2], /完整聊天上下文/);
   assert.match(h.calls[1][1], /computer desk and headphones/);
   assert.equal(h.calls[1][1].includes(photoDecision.caption), false);
-  assert.deepEqual(h.messages.map(m => m.text), ['刚打完一局', photoDecision.caption, '[图片] ' + photoDecision.desc]);
-  assert.equal(h.messages[1].image, undefined);
-  assert.equal(h.messages[2].image, 'mock:photo');
-  assert.equal(h.messages[1].time, h.messages[2].time);
+  assert.deepEqual(h.messages.slice(-3).map(m => m.text), ['刚打完一局', photoDecision.caption, '[图片] ' + photoDecision.desc]);
+  assert.equal(h.messages.at(-2).image, undefined);
+  assert.equal(h.messages.at(-1).image, 'mock:photo');
+  assert.equal(h.messages.at(-2).time, h.messages.at(-1).time);
   assert.equal(h.saved.get('generatedImages')[0].scene, photoDecision.desc);
 });
 test('invalid, missing, descriptive and duplicate captions skip paid generation', async () => {
