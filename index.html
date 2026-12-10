@@ -3237,9 +3237,23 @@ function getCharMemory(charId){
   ;['profile','relation','promise','preference'].forEach(k=>{ if(!Array.isArray(m.memoryTable[k])) m.memoryTable[k]=[] })
   return m
 }
-function getMemoryPromptText(charId) {
+function memoryEventText(charId,event){
+  if(!event.pending) return event.text||''
+  const ids=new Set(event.messageIds||[])
+  return getMsgs(charId).filter(m=>ids.has(m._memoryId)).map(m=>(m.from==='u'?'用户':'角色')+'：'+formatMemorySnippet(m.text,Infinity)).join('\n')
+}
+function memoryEventInHistory(event,messages){
+  if(event.messageIds?.length){
+    const ids=new Set(messages.map(m=>m._memoryId).filter(Boolean))
+    return event.messageIds.some(id=>ids.has(id))
+  }
+  // Legacy events have no reliable identity: suppress only a substantial exact overlap.
+  const text=formatMemorySnippet(event.text,Infinity)
+  return messages.some(m=>{const source=formatMemorySnippet(m.text,Infinity);return source.length>=20&&(text.includes(source)||source.includes(text)&&text.length>=20)})
+}
+function getMemoryPromptText(charId, options={}) {
   const mem = getCharMemory(charId);
-  const recent = mem.keyEvents.filter(e=>e.source!=='模式切换').slice(-10);
+  const recent = options.recent ?? mem.keyEvents.filter(e=>e.source!=='模式切换'&&!e.summarized&&!e.pending).slice(-10);
   const tableText = getMemoryTableText(mem);
   if (!mem.summary && !recent.length && !tableText) return '';
   let text = '';
@@ -3264,7 +3278,7 @@ function getMemoryPromptText(charId) {
 function recordChatState(c,message,state){
   if(!message||!state) return
   for(const [field,after] of Object.entries(state)){
-    if(!after) continue
+    if(!after && !(field==='storyTimeline' && after==='')) continue
     ;(message._chatState ||= {})[field]={before:c[field]||'',after}
     c[field]=after
   }
@@ -3397,12 +3411,22 @@ function addMemoryEvent(charId,text,source,mode,meta,messages){
   if(evt.source!=='模式切换') storeMemoryVec(charId, evt.text, evt.source)
 }
 
-function rememberChatTurn(c, users, replies){
-  const offline=c.offlineMode
-  const userBrief=boundedMemoryText(users.map(m=>formatMemorySnippet(m.text||(m.image?'（发送了图片）':''),Infinity)).filter(Boolean).join('；'),2900)
-  const replyBrief=boundedMemoryText(replies.map(m=>formatMemorySnippet(m.text,Infinity)).filter(Boolean).join('；'),2900)
-  const text=[userBrief&&`用户：${userBrief}`,replyBrief&&`${c.name}：${replyBrief}`].filter(Boolean).join(' → ')
-  if(text) addMemoryEvent(c.id,text,'chat',offline?'offline':'online',false,[...users,...replies])
+function rememberChatTurn(c, users, replies, facts){
+  const messages=[...users,...replies]
+  if(!messages.length) return
+  const valid=(Array.isArray(facts)?facts:[]).slice(0,3).filter(f=>
+    f&&['事实','承诺','关系','偏好'].includes(f.kind)&&['user','assistant'].includes(f.from)&&
+    typeof f.quote==='string'&&f.quote.trim().length>=4&&f.quote.length<=80&&
+    (f.from==='user'?users:replies).some(m=>formatMemorySnippet(m.text,Infinity).includes(f.quote)))
+  const text=[...new Set(valid.map(f=>`${f.kind}·${f.from==='user'?'用户':c.name}：${f.quote}`))].join('；')
+  if(text) addMemoryEvent(c.id,text,'chat',c.offlineMode?'offline':'online',false,messages)
+  else {
+    // Keep provenance without copying narrative. Recovery reads the original messages.
+    const mem=getCharMemory(c.id)
+    mem.keyEvents.push({id:uid(),text:'待提炼聊天',pending:true,source:'chat',mode:c.offlineMode?'offline':'online',time:new Date().toLocaleString(),messageIds:messages.map(m=>m._memoryId ||= uid())})
+    if(mem.keyEvents.length>1000)mem.keyEvents=mem.keyEvents.slice(-1000)
+    mem.lastUpdate=Date.now();saveGlobalMemory()
+  }
 }
 
 function removeChatMessages(c, history, removed){
@@ -3483,9 +3507,9 @@ function _tokenize(text){
 const _STOP = new Set(['的','了','是','我','你','他','她','在','和','就','都','也','要','有','这','那','个','们','着','说','到','啊','吗','呢','吧','嗯','一','不','很','会','把','被','给','让','和','跟'])
 
 // 从全部 keyEvents 里按关键词相关度找 topK 条
-function searchMemoryByKeyword(charId, query, topK){
+function searchMemoryByKeyword(charId, query, topK, eligible=()=>true){
   const mem = getCharMemory(charId)
-  const events = mem.keyEvents.filter(e=>e.source!=='模式切换')
+  const events = mem.keyEvents.filter(e=>e.source!=='模式切换'&&eligible(e)).map(e=>e.pending?{...e,text:memoryEventText(charId,e)}:e)
   if(!events.length) return []
   const qTokens = _tokenize(query).filter(t => !(t.length===1 && _STOP.has(t)))
   if(!qTokens.length) return []
@@ -3644,7 +3668,7 @@ async function vectorIndexStatus(scope){
   const failures=await dataDB.get(scope.key+'::failures')||[]
   const saved=dataDB.update?await dataDB.get(scope.storageKey):null
   const memory=dataDB.update?saved?.[scope.memoryKey]:scope.memory
-  const events=(memory?.keyEvents||[]).filter(e=>e.source!=='模式切换'&&e.text?.length>=5).slice(-500)
+  const events=(memory?.keyEvents||[]).filter(e=>e.source!=='模式切换'&&!e.pending&&e.text?.length>=5).slice(-500)
   const usable=(v,e)=>v.text===boundedMemoryText(e.text)&&v.source===(e.source||'chat')&&v.space===space&&Array.isArray(v.emb)&&v.emb.length&&v.emb.every(Number.isFinite)&&v.emb.some(n=>n!==0)
   const pending=events.filter(e=>!arr.some(v=>usable(v,e)))
   const failed=pending.filter(e=>failures.some(v=>v.text===boundedMemoryText(e.text)&&v.space===space)).length
@@ -3723,13 +3747,14 @@ function cosineSim(a,b){
   return dot/(Math.sqrt(na)*Math.sqrt(nb)+1e-8)
 }
 
-async function searchMemoryByVector(charId,query,topK,scope=captureMemoryScope(charId)){
+async function searchMemoryByVector(charId,query,topK,scope=captureMemoryScope(charId),eligible=()=>true){
   topK=topK||5
   const key=scope.key
   const space=_embeddingSpace()
   try{
     const arr=await dataDB.get(key)||[]
-    const live=new Set(scope.memory.keyEvents.filter(e=>e.source!=='模式切换').map(e=>JSON.stringify([e.source||'chat',boundedMemoryText(e.text)])))
+    const events=scope.memory.keyEvents.filter(e=>e.source!=='模式切换'&&!e.pending&&eligible(e))
+    const live=new Set(events.map(e=>JSON.stringify([e.source||'chat',boundedMemoryText(e.text)])))
     const candidates=arr.filter(v=>v.space===space&&live.has(JSON.stringify([v.source||'chat',v.text])))
     if(!candidates.length||!scope.valid()) return []
     const qEmb=await getEmbedding(query)
@@ -3738,16 +3763,19 @@ async function searchMemoryByVector(charId,query,topK,scope=captureMemoryScope(c
     if(!scope.valid())return []
     const surviving=dataDB.update?new Set((saved?.[scope.memoryKey]?.keyEvents||[]).map(e=>JSON.stringify([e.source||'chat',boundedMemoryText(e.text)]))):live
     const scored=candidates.filter(v=>surviving.has(JSON.stringify([v.source||'chat',v.text])))
-      .map(v=>({text:v.text,time:v.time,score:cosineSim(qEmb,v.emb)}))
+      .map(v=>({...events.find(e=>boundedMemoryText(e.text)===v.text&&(e.source||'chat')===(v.source||'chat')),score:cosineSim(qEmb,v.emb)}))
     scored.sort((a,b)=>b.score-a.score)
     return scored.slice(0,topK).filter(s=>s.score>0.3)
   }catch(e){console.error('[vec search]',e);return []}
 }
  
 const _memorySummariesInFlight=new Set()
+function getChatMessages(charId){
+  return getMsgs(charId).filter(m=>!m.isSystem&&!m.isCard&&!m._isCard&&(m.from==='u'||m.from==='c'))
+}
 function getMemoryHistory(charId){
-  const messages=getMsgs(charId).filter(m=>!m.isSystem&&!m.isCard&&!m._isCard&&(m.from==='u'||m.from==='c'))
-  const records=messages.map(m=>({from:m.from,mode:m.mode,time:m.time,text:formatMemorySnippet(m.text,Infinity)})).filter(m=>m.text)
+  const messages=getChatMessages(charId)
+  const records=messages.map(m=>({_memoryId:m._memoryId,from:m.from,mode:m.mode,time:m.time,text:formatMemorySnippet(m.text,Infinity)})).filter(m=>m.text)
   return {total:messages.length,records}
 }
 async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}){
@@ -3787,6 +3815,8 @@ async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}){
       summary=result
     }
     mem.summary=summary
+    const covered=new Set(records.map(m=>m._memoryId).filter(Boolean))
+    mem.keyEvents.forEach(e=>{if(e.messageIds?.length&&e.messageIds.every(id=>covered.has(id)))e.summarized=true})
     mem.lastSummaryTime=mem.lastUpdate=Date.now()
     mem._sumFailAt=0
     saveGlobalMemory()
@@ -3833,13 +3863,14 @@ async function autoSummarizeMemory(charId, force = false){
   const snapshot=[]
   let eventChars=0
   for(const e of available){
-    if(snapshot.length>=60||eventChars+e.text.length>12000) break
+    const text=memoryEventText(charId,e)
+    if(snapshot.length>=60||(snapshot.length&&eventChars+text.length>12000)) break
     snapshot.push(e)
-    eventChars+=e.text.length
+    eventChars+=text.length
   }
   const isCurrent=()=>scope.valid()&&globalMemory[key]===mem&&mem._deleteRevision===revision
   const _modeLabel = e => (e.mode === 'offline' ? '线下见面' : e.mode === 'online' ? '线上聊天' : '')
-  const events = [...snapshot,...fallback].map(e => `[时间: ${e.time || '未知时间'} | 场景: ${e.source || '互动'}${_modeLabel(e) ? ` | 方式: ${_modeLabel(e)}` : ''}] ${e.text}`).join('\n') || '无'
+  const events = [...snapshot,...fallback].map(e => `[时间: ${e.time || '未知时间'} | 场景: ${e.source || '互动'}${_modeLabel(e) ? ` | 方式: ${_modeLabel(e)}` : ''}] ${memoryEventText(charId,e)}`).join('\n') || '无'
   const prompt = `你是角色「${c.name}」的记忆档案管理员。请将【旧的长期记忆】与【近期新事件】合并提炼，生成一份【带有具体时间线】的完整长期记忆档案。
 
 【旧的长期记忆】
@@ -5082,17 +5113,25 @@ function _advanceUserTurn(messages){
 
 // 每轮都会变的状态（心情/正在做）。放进 system 会让整段前缀缓存失效，
 // 所以单独成函数，由调用方拼到最后一条 user 消息里。
+function sceneTimeContext(c){
+  return `【场景时间优先级】
+本轮用户明确指定的场景时间、时间跳转或清除时间设定指令 > 已确认剧情时间 > 角色、开场与本轮生效世界书的时间设定 > 设备时间兜底。按语义区分当前场景设定与问时间、回忆、未来约定、引用及假设；后几类不改变当前场景。
+${c.storyTimeline ? '已确认剧情时间：'+c.storyTimeline : '当前没有已确认剧情时间。'}
+线上、线下、酒馆和主动消息均延续同一场景时间；模式切换与现实消息间隔不会自动推进剧情。用户明确清除时解除旧时间，再按角色和世界书设定或设备兜底。
+设备时钟仅在没有上述场景依据时参考。作息取决于角色与当前情境，不因设备深夜自动困倦、催睡或结束对话。`
+}
+
 function liveCtx(charObj){
   try{
     const c=charObj||C()
     const _n=new Date(), _p2=n=>String(n).padStart(2,'0')
     const _timeStr=`${_n.getFullYear()}年${_n.getMonth()+1}月${_n.getDate()}日 星期${'日一二三四五六'[_n.getDay()]} ${_p2(_n.getHours())}:${_p2(_n.getMinutes())}`
-    let t=`\n[此刻的你·实时状态｜这是你当下的真实状态，内部参考，不要复述字段名]\n当前时间：${_timeStr}\n心情：${c.mood||'平静'}\n正在做：${c.status||'没什么特别的事'}\n你和对方的关系：${c.relation||'未知/尚未建立，以明确设定和已发生互动为准'}`
+    let t=`\n${sceneTimeContext(c)}\n[设备时间（最低优先级兜底）：${_timeStr}]\n[角色当前状态·内部参考]\n心情：${c.mood||'平静'}\n正在做：${c.status||'没什么特别的事'}\n你和对方的关系：${c.relation||'未知/尚未建立，以明确设定和已发生互动为准'}`
     return t
   }catch(e){ return '' }
 }
 
-function sysPrompt(stableOnly,c=C(),turnText='',contextOnly=false){
+function sysPrompt(stableOnly,c=C(),turnText='',contextOnly=false,memoryOptions={}){
 const p=P()
 const isOffline=c.offlineMode||false
   let s = '';
@@ -5221,7 +5260,7 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
   let _wbTxt=_worldBookPromptText(c,turnText)
 
   // 全局记忆注入
-  const memText=getMemoryPromptText(c.id)
+  const memText=getMemoryPromptText(c.id,memoryOptions)
   if(memText) st+=`\n${memText}`
 
   // 人际关系网注入：让角色知道自己认识谁、关系如何
@@ -5318,6 +5357,7 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
     })
   }
 
+  s+='\n\n'+sceneTimeContext(c)
   // ===== 分支：线上 vs 线下 =====
   if(contextOnly){
     const jb=(c.styleBookIds||[]).map(id=>styleBooks.find(b=>b.id===id)).filter(b=>b&&b.enabled&&b.type!=='card'&&b.position==='jailbreak'&&(_styleScope(b)==='all'||isOffline)).map(b=>_stylePromptText(b,c)).join('\n');
@@ -5329,7 +5369,6 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
     const _initScene = _greetTxt ? `\n\n【开场设定】\n${_greetTxt}\n以上是故事起点。当前地点、动作和气氛以最近保留的对话为准；没有后续剧情时，从开场自然接续。` : ''
     s += _initScene
 
-    if(c.storyTimeline) s+=`\n\n【剧情时间线】当前剧情进行到的时间是：${c.storyTimeline}\n你必须从这个时间点继续往下写，不要倒退也不要无故重复同一天。如果用户说了时间跳转（如"一个月后""第二天"），请顺着跳转并更新剧情时间。`
 
     s+=`\n\n
    【当前模式：线下剧情（小说体叙事）】
@@ -5444,11 +5483,9 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
 你正在用手机和对方聊天。
 
 【时间感知】
-每次对方的消息最前面会带一段"[当前时间：…]"的标签，可能还会带"[距离上一条消息…]""[刚才有通话…]"等提示。你必须：
-- 根据这些标签里的真实时间判断你此刻的状态和场景
-- 根据时间段自然调整状态（凌晨→困/失眠，早上→刚醒，中午→吃饭，晚上→放松，深夜→该睡了）
-- 不要说出与当前时间矛盾的话
-- 有间隔提示时，把这段时间感自然融进回复
+按【场景时间优先级】判断当前时间与状态。设备时间和消息间隔仅供现实通信参考。
+- 环境、问候与动作保持符合当前场景时间
+- 有间隔提示时，只在场景支持时自然融进回复
 - 有通话提示时，你应该记得通话的内容和感受
 
 最关键的聊天规则】
@@ -5542,7 +5579,7 @@ ${store.get('autoImageEnabled',false)
   if(fanGroupContext)st+='\n\n'+fanGroupContext
 
   // 稳定段在前（可命中缓存），易变段在后
-  return s + (st ? '\n\n' + st : '') + (stableOnly ? '' : liveCtx())
+  return s + (st ? '\n\n' + st : '') + (stableOnly ? '' : liveCtx(c))
 }
 
 async function fetchModels(apiObj,{throwOnError=false,embedding=false}={}){
@@ -5707,12 +5744,7 @@ ${_fillCharUser(card.template||'',c)}
   
   // === 把易变的时间/通话/间隔信息挂到最后一条 user 消息前（不进 system，保持前缀稳定）===
   const _now = new Date()
-  const _pad = n => String(n).padStart(2,'0')
-  const _cur = _pad(_now.getHours())+':'+_pad(_now.getMinutes())
-  const _dt  = (_now.getMonth()+1)+'月'+_now.getDate()+'日 星期'+'日一二三四五六'[_now.getDay()]
-  const _hh  = _now.getHours()
-  const _tod = _hh<6?'凌晨':_hh<9?'早上':_hh<12?'上午':_hh<14?'中午':_hh<18?'下午':_hh<21?'晚上':'深夜'
-  let _extra = `[当前时间：${_dt} ${_tod} ${_cur}]${stickers.length ? '\n[你的表情包列表：'+stickers.map(s=>s.meaning).join('、')+']' : ''}\n[禁止使用emoji符号]`
+  let _extra = liveCtx(c)+`${stickers.length ? '\n[你的表情包列表：'+stickers.map(s=>s.meaning).join('、')+']' : ''}\n[禁止使用emoji符号]`
   const _recentMsgs = getMsgs(c.id).slice(-30)
   for(let i=_recentMsgs.length-1;i>=0;i--){
     const rm = _recentMsgs[i]
@@ -11075,7 +11107,12 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
           return remaining===body?full:remaining.trim()?heading+remaining:'';
         });
     };
-    const reportChunk = onChunk && (text => onChunk(dropLegacyStatus(text)));
+    const stripMemory = text => {
+      text=text.replace(/<memory_facts\b[\s\S]*?(?:<\/memory_facts>|$)/gi,'');
+      const start=text.lastIndexOf('<');
+      return start>=0&&'<memory_facts>'.startsWith(text.slice(start).toLowerCase())?text.slice(0,start):text;
+    };
+    const reportChunk = onChunk && (text => onChunk(dropLegacyStatus(stripMemory(text))));
     const api = getApi();
     if(!api || !api.key){
       const _em='（未配置API：请到「设置 → API」里填写 Base URL、API Key 和模型名）'
@@ -11089,6 +11126,10 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     // 放行换头像等系统感知事件
     const chatMessages = requestOptions.history ?? getMsgs(c.id);
     const _allHistMsgs = chatMessages.filter(m=>m.isSystem ? ((m.text||'').includes('头像')||m._dateNotice) : (m.from==='c'||(m.from==='u'&&m.replied))).slice(-maxHistoryCount);
+    const memoryHistory=[..._allHistMsgs,...(requestOptions.userMessages||[])]
+    const eligible=e=>!memoryEventInHistory(e,memoryHistory)
+    const recent=[...new Map(memoryScope.memory.keyEvents.filter(e=>e.source!=='模式切换'&&!e.summarized&&!e.pending&&eligible(e)).map(e=>[e.text,e])).values()].slice(-10)
+    const recallEligible=e=>eligible(e)&&!recent.some(r=>(r.id&&r.id===e.id)||r.text===e.text)
     const _curMode = c.offlineMode ? 'offline' : 'online';
     const _lastMode = _allHistMsgs.findLast(m=>!m.isSystem&&!m.isCard&&!m._isCard)?.mode;
     const _switchingMode = _lastMode && _lastMode!==_curMode;
@@ -11157,6 +11198,11 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       }
     }
 
+    if(!_cardHit){
+      forcedTag=forcedTag.replace(/\|剧情时间:[^|]+(?=\|心声:)/,'');
+      forcedTag += '\n【内部记忆提炼】正文和状态写完后，最后附加 <memory_facts>[{"kind":"承诺","from":"assistant","quote":"本轮正文中的逐字短句"}]</memory_facts>。最多3项，每项quote为4至80字的完整简短事实句，kind仅用事实、承诺、关系、偏好，from仅用user（本轮用户原文）或assistant（本次正文）。只选择值得长期记住的新事实、明确承诺、关系变化、稳定偏好；保留否定、条件、人物与时间，忽略环境动作长描写、假设和重复内容，禁止编造或改写引用。没有重要信息输出空数组。此标签仅供内部记录。';
+      forcedTag += `\n【剧情时间记录·所有模式通用】只有用户已明确设定当前场景时间（包括角色、开场、世界书中的明确设定），或已有已确认剧情时间时，才在末尾单独输出 [剧情时间:当前场景时间]。延续或合理推进已确认时间；普通线上聊天使用设备兜底时省略此标签，绝不把自行编造的时间存成设定。首次建立时间时另附 [时间依据:明确设定当前场景时间的用户原文]，逐字引用本轮、用户历史或角色/开场/生效世界书的原文；问时间、回忆、未来约定、引用、假设不算当前场景设定。用户明确清除时间设定时输出 [剧情时间:清除][时间依据:本轮用户清除指令原文]；后续轮次保持清除结果，直到用户重新设定，已清除的历史时间不可再次充当依据。`;
+    }
     // 检测绑定预设是否含 HTML 小剧场模板 → 追加强制输出指令到 forcedTag
     if(c.offlineMode && !_cardHit){
       const _hasHtmlPreset = (c.styleBookIds||[]).some(id=>{const b=styleBooks.find(x=>x.id===id);return b&&b.enabled&&b.type!=='card'&&b.position!=='jailbreak'&&/<[a-zA-Z][^>]{5,}>/.test(b.content||'')});
@@ -11220,7 +11266,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       }
     })().catch(()=>null);
     const semanticSearch = memoryQuery.length>5&&embApi.key
-      ? boundedMemorySearch(searchMemoryByVector(c.id,memoryQuery,5,memoryScope)) : [];
+      ? boundedMemorySearch(searchMemoryByVector(c.id,memoryQuery,5,memoryScope,recallEligible)) : [];
     // Avatar preparation has its own deadline; retrieval retains its four-second budget.
     const prepared = [];
     const preparation = Promise.all([personaAvatar, characterAvatar].map((task,index)=>
@@ -11246,13 +11292,15 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       _promptAdd = "\n（提示：用户在聊天中发来了一张图片。请继续完全按照你的手机卡片模板格式进行回复，所有对方消息必须完整包裹在你的卡片模板内部，切勿将格式代码泄露到卡片外部！）";
     }
 
-    // 易变的实时状态放在最后一条 user 消息里：system 与历史保持逐字节稳定，
-    // 服务商的前缀缓存（DeepSeek/OpenAI/Claude）才能命中整段历史。
-    const keywords=memoryQuery ? searchMemoryByKeyword(c.id,memoryQuery.slice(0,500),5) : [];
-    const recalled=[...new Map([...semantic,...keywords].map(e=>[e.text,e])).values()].slice(0,5);
+    // 普通回复的实时状态随本轮用户消息发送；推进只有系统指令，保留原历史角色顺序。
+    const keywords=memoryQuery ? searchMemoryByKeyword(c.id,memoryQuery.slice(0,500),5,recallEligible) : [];
+    const recalled=[...new Map([...semantic,...keywords].filter(recallEligible).map(e=>[e.text,e])).values()].slice(0,5);
     const memoryContext=recalled.length ? '\n\n【与当前话题相关的过往记忆】\n'+boundedMemoryText(recalled.map(e=>'· '+boundedMemoryText(e.text,1200)).join('\n'),6000) : '';
-    const _uText = (userMsgStr || '（用户发送了一张图片）') + _promptAdd + forcedTag + _jbText + liveCtx(c) + memoryContext + (checkup ? _checkupReplyPrompt(checkup) : '');
-    if(_avB64 || _charAvUrl || _chatImgB64){
+    const advancePrompt = requestOptions.advance
+      ? '【系统续写指令】请基于当前保留的对话历史继续角色的下一段回应，承接用户已经表达的内容与当前情境。推进按钮仅请求续写，不代表用户的新发言，也不表示用户沉默、未回复、不理睬或已经离开；不得据此假定时间流逝。仅以保留的历史为依据。'
+      : '';
+    const _uText = (advancePrompt || userMsgStr || '（用户发送了一张图片）') + _promptAdd + forcedTag + _jbText + liveCtx(c) + memoryContext + (checkup ? _checkupReplyPrompt(checkup) : '');
+    if(!requestOptions.advance && (_avB64 || _charAvUrl || _chatImgB64)){
       const _parts = [];
       if(_charAvUrl){
         _parts.push({ type: 'text', text: `【你（${c.name}）当前正在使用的微信/聊天头像图片】：` });
@@ -11268,10 +11316,10 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       }
       _parts.push({ type: 'text', text: _uText });
       hist.push({ role: 'user', content: _parts });
-    } else {
+    } else if(!requestOptions.advance) {
       hist.push({ role: 'user', content: _uText });
     }
-    const sys = sysPrompt(true,c,userMsgStr||'');
+    const sys = sysPrompt(true,c,userMsgStr||'',false,{recent}) + (requestOptions.advance ? '\n\n' + _uText : '');
     // 前缀缓存诊断：只要 system 变了，本轮整段历史都无法命中缓存
     try{
       const _hash = str => { let h=0; for(let i=0;i<str.length;i++) h=(h*31+str.charCodeAt(i))|0; return h }
@@ -11303,12 +11351,14 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       // 统一单次调用（HTML预设已包含在 sysPrompt 中，渲染层会自动拆分剧情和HTML卡片）
       const maxTokens = _cardHit ? 8192 : (c.offlineMode ? 16384 : 8192);
       const finalSys = _cardHit ? (cardPrompt + '\n\n（角色背景仅作填充参考）\n' + sys) : (sys + cardPrompt);
-      r = await callLLM({ system: finalSys, messages: hist, maxTokens, onChunk:_cardHit?onChunk:reportChunk, signal:requestOptions.signal });
+      r = await callLLM({ system: finalSys, messages: hist, maxTokens, onChunk:reportChunk, signal:requestOptions.signal });
       if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text };
     }
 
     if(!memoryScope.valid()||requestOptions.signal?.aborted)return {text:'',thoughts:'',err:'请求已取消'};
-    let text = r.text;
+    let memoryFacts=[];
+    try { const parsed=JSON.parse(r.text.match(/<memory_facts\b[^>]*>([\s\S]*?)<\/memory_facts>/i)?.[1]||'[]');if(Array.isArray(parsed))memoryFacts=parsed; } catch {}
+    let text = stripMemory(r.text);
         // 删除AI生成的空 details 卡片，避免只显示一个番外标题
     text = text.replace(
       /<details\b[^>]*>\s*<summary\b[^>]*>[\s\S]*?<\/summary>\s*<\/details>/gi,
@@ -11335,10 +11385,26 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
         .replace(/\n?\s*\[心声[:：][^\]\n]*\]/gi, '')
         .replace(/\n?\s*心声[:：][^\n]*/gi, '')
         .replace(/^```html\s*/gi,'').replace(/```\s*$/g,'').trim()
-      return { text: cleanCard, thoughts: _cardThoughts }
+      return { text: cleanCard, thoughts: _cardThoughts, memoryFacts }
     }
     
-    let thoughts = '', newStatus = '', newMood = '', newTimeline = '';
+    let thoughts = '', newStatus = '', newMood = '', newTimeline;
+    // Parse internal time metadata before the native/tavern rendering branches.
+    const timeTag = text.match(/[\[【]剧情时间[:：]\s*([^\]\n】]+)[\]】]/)
+      || text.match(/[|｜]剧情时间[:：]\s*([^|｜\]\n】]+)/);
+    const timeEvidence = text.match(/[\[【]时间依据[:：]\s*([^\]\n】]+)[\]】]/)?.[1]?.trim();
+    const lastTimeClear=chatMessages.findLastIndex(m=>m._chatState?.storyTimeline?.after==='');
+    const timeSources = [userMsgStr, ...chatMessages.slice(lastTimeClear+1).filter(m=>m.from==='u'&&!m.isSystem&&m.replied).map(m=>m.text),
+      c.personality, c.currentGreeting ? c.altGreetings?.[c.currentGreeting-1] : c.firstMsg||c.quote,
+      typeof _worldBookPromptText==='function' ? _worldBookPromptText(c,userMsgStr||'') : ''];
+    const hasTimeEvidence = timeEvidence && timeSources.some(source=>typeof source==='string'&&source.includes(timeEvidence));
+    if(timeTag){
+      const timeline=timeTag[1].trim();
+      if(timeline==='清除'){
+        if(timeEvidence && userMsgStr?.includes(timeEvidence)) newTimeline='';
+      }else if(timeline && (c.storyTimeline || hasTimeEvidence)) newTimeline=timeline.slice(0,50);
+    }
+    text=text.replace(/[\[【](?:剧情时间|时间依据)[:：][^\]\n】]*[\]】]/g,'').trim();
 
 let isBlocking = false;
 if(text.includes('[拉黑]')){
@@ -11405,14 +11471,6 @@ if(!_hasTavernStatus){
     if(newMood.length > 20) newMood = newMood.slice(0, 20);
   }
 
-  const timelineMatch =
-    text.match(/剧情时间[:：]\s*([^|｜\n\]]+)/i);
-
-  if(timelineMatch){
-    const timeline = timelineMatch[1].trim();
-
-    if(timeline && c.offlineMode) newTimeline = timeline.slice(0,50);
-  }
 
   const thoughtMatch =
     text.match(/心声[:：]\s*([^\]\n]+)/i);
@@ -11615,7 +11673,7 @@ text = text.split('\n').map(l => l.trim()).filter(l => l).join('\n');
         }, 1200);
     }
     
-    return { text: text || '...', thoughts, cardHtml, state:{mood:newMood,status:newStatus,storyTimeline:newTimeline} };
+    return { text: text || '...', thoughts, cardHtml, memoryFacts, state:{mood:newMood,status:newStatus,storyTimeline:newTimeline} };
 };
 
 
@@ -14156,7 +14214,7 @@ ${bubbleContent}${toolsHtml}</div>
     <div style="display:flex;align-items:center;gap:8px">
       <div style="font-size:10px;color:${n?'#b8a8c8':'var(--ink-l)'}">待回复：<span id="_draftn" style="color:${draftCount?'var(--rose-d)':'var(--green)'}\">${draftCount}</span></div>
       <div style="flex:1"></div>
-      <div style="font-size:10px;color:${n?'#b8a8c8':'var(--ink-l)'}">对话轮数 · ${msgs.filter((m,i)=>m.from==='c'&&i>0&&msgs[i-1].from==='u').length}</div>
+      <div style="font-size:10px;color:${n?'#b8a8c8':'var(--ink-l)'}">对话条数 · ${getChatMessages(c.id).length}</div>
       <div style="flex:1"></div>
       <div style="font-size:10px;color:${n?'#a898b8':'var(--ink-l)'}">马甲：${escHtml(P().name||'未设')}</div>
 
@@ -15092,7 +15150,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
               <div style="padding:6px 0;border-bottom:1px solid rgba(232,160,180,.08);font-size:11px;color:var(--ink);line-height:1.7;display:flex;gap:8px">
                 <div style="flex:1">
                   <div style="font-size:9px;color:var(--ink-l);margin-bottom:2px">${escHtml(e.source||'chat')} · ${escHtml(e.time||'')}</div>
-                  ${escHtml(e.text)}
+                  ${escHtml(formatMemorySnippet(e.text,240))}
                 </div>
                 <div class="_delevt" data-i="${Math.max(0,mem.keyEvents.length-15)+i}" style="font-size:9px;color:#c47a7a;cursor:pointer;padding:2px 6px;flex-shrink:0;opacity:.6">删</div>
               </div>
@@ -15938,7 +15996,7 @@ ${ctxMsgs}
 });
 
       
-      rememberChatTurn(c,turnUsers,newArr.slice(firstReplyIndex));
+      rememberChatTurn(c,turnUsers,newArr.slice(firstReplyIndex),aiRes.memoryFacts);
       if(aiRes.cardHtml){
         newArr.push({
           from:'c',
@@ -16389,22 +16447,14 @@ const _stStream2=store.get('streamDisplay',true)
 try{
 typing=appendTyping()
 
-// 🌟 核心修改：如果你没发消息，AI会自己推进生活轨迹！
-let texts = [];
-if(!pending.length){
-  if (c.offlineMode) {
-    texts = ["（系统指令：我没有说话。请顺着上一段剧情自然地继续往下写。你可以描写你自己的生活轨迹、你正在做什么、或者你的内心活动。你是一个有独立生活的人，不需要时刻围着我转，可以写写你自己的事，推进时间线。）"];
-  } else {
-    texts = ["（系统指令：我有一段时间没找你了。请根据你的性格和生活轨迹，自然地发一条新消息。比如分享你正在做的事、遇到的趣事、或者自言自语。你是一个有独立生活的人，不需要时刻围着我转，展示你自己的世界。）"];
-  }
-} else {
-  texts = replyTurn.users.map(m => m.text || (m.image ? '（发送了图片）' : ''));
-}
+const texts = pending.length
+  ? replyTurn.users.map(m => m.text || (m.image ? '（发送了图片）' : ''))
+  : [];
 
 
 let aiRes, reply, thoughts;
 try {
-  aiRes=await window.getSmartChatReply(texts, c, _stStream2?request.updatePartial:null,{signal:request.signal,history:requestHistory,userMessages:pending,continuityHistory:messageSnapshot})
+  aiRes=await window.getSmartChatReply(texts, c, _stStream2?request.updatePartial:null,{signal:request.signal,history:requestHistory,userMessages:pending,continuityHistory:messageSnapshot,advance:!pending.length})
   if(!request.active)return
   reply=aiRes.text
   thoughts=aiRes.thoughts
@@ -16751,7 +16801,7 @@ if(!c.offlineMode && ttsApi.autoVoice===true && store.get('autoVoiceEnabled',tru
     
     const turnReplies=newArr.slice(firstReplyIndex)
     recordChatState(c,turnReplies.at(-1),aiRes.state)
-    rememberChatTurn(c,turnUsers,turnReplies)
+    rememberChatTurn(c,turnUsers,turnReplies,aiRes.memoryFacts)
 
     // 换头像已改为AI根据性格自主决定，不再随机触发
 
@@ -17286,7 +17336,7 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
       })
 
       recordChatState(c,newArr.at(-1),aiRes.state)
-      rememberChatTurn(c,savedUser?[savedUser]:[],newArr.slice(firstReplyIndex))
+      rememberChatTurn(c,savedUser?[savedUser]:[],newArr.slice(firstReplyIndex),aiRes.memoryFacts)
 
       // 卡片必须作为独立消息保存，并明确标记为卡片。
       // 否则 render() 会按普通小说文字处理。

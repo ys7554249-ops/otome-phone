@@ -32,12 +32,24 @@ function harness(extra = {}) {
     ...extra,
   };
   vm.runInNewContext(between('let globalMemory=', 'function refreshPlaceUnlocks('), ctx);
-  ctx.sysPrompt = (_stable, role) => ctx.getMemoryPromptText(role.id);
+  ctx.sysPrompt = (_stable, role, _text, _context, options) => ctx.getMemoryPromptText(role.id, options);
   vm.runInNewContext(between('function _recentCheckup(', 'function liveCtx(')
     + between('window.getSmartChatReply =', '// 全局单例：监听互动卡片'), ctx);
   return { ctx, c, db, calls, switchSlot(value) { slot = value; } };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('vector eligibility precedes topK and returns original event provenance', async () => {
+  const {ctx,c,db}=harness();
+  ctx.embApi.key='';
+  for(let i=0;i<8;i++)ctx.addMemoryEvent(c.id,`Source fact ${i}`,'chat','online',false,[{_memoryId:`msg-${i}`}]);
+  const events=ctx.getCharMemory(c.id).keyEvents;
+  db.set(ctx._vecKey(c.id),events.map(e=>({text:e.text,source:e.source,emb:[1,0],space:ctx._embeddingSpace()})));
+  ctx.embApi.key='mock';
+  const hits=await ctx.searchMemoryByVector(c.id,'related question',1,ctx.captureMemoryScope(c.id),e=>e.messageIds.includes('msg-7'));
+  assert.equal(hits.length,1);assert.equal(hits[0].id,events[7].id);
+  assert.deepEqual(Array.from(hits[0].messageIds),['msg-7']);
+});
 
 test('bge-m3 float encoding writes a vector with one request', async () => {
   const requests=[],errors=[];
@@ -185,15 +197,15 @@ test('mixed rebuild preserves successes and network/JSON errors provide safe rea
   }
 });
 
-test('long turn retains tail facts in one bounded embedding and bounded injected memory', async () => {
+test('long turn saves selected source facts without copying narrative into memory', async () => {
   const {ctx,c,calls}=harness();
-  ctx.rememberChatTurn(c,[{text:'a'.repeat(9000)+'TAIL_USER'}],[{text:'b'.repeat(9000)+'TAIL_REPLY'}]);
+  ctx.rememberChatTurn(c,[{text:'a'.repeat(9000)+'TAIL_USER'}],[{text:'b'.repeat(9000)+'TAIL_REPLY'}],[{kind:'事实',from:'user',quote:'TAIL_USER'},{kind:'承诺',from:'assistant',quote:'TAIL_REPLY'}]);
   await flush();
   assert.equal(calls.length,1);
   assert.match(calls[0].input,/TAIL_USER/);
   assert.match(calls[0].input,/TAIL_REPLY/);
   assert.ok(Buffer.byteLength(calls[0].input)<=6000);
-  assert.match(ctx.getCharMemory(c.id).keyEvents[0].text,/中段已截断/);
+  assert.doesNotMatch(ctx.getCharMemory(c.id).keyEvents[0].text,/中段已截断|aaaa|bbbb/);
   assert.ok(Buffer.byteLength(ctx.getMemoryPromptText(c.id))<2000);
 });
 
@@ -276,7 +288,7 @@ test('captured request invalidation releases ownership without rollback into ano
 
 test('vector writes use the same save namespace as startup migration and remain readable', async () => {
   const { ctx, c, db } = harness();
-  ctx.rememberChatTurn(c, [{ text: 'Remember the blue umbrella' }], [{ text: 'I will bring it tomorrow' }]);
+  ctx.rememberChatTurn(c, [{ text: 'Remember the blue umbrella' }], [{ text: 'I will bring it tomorrow' }], [{kind:'事实',from:'user',quote:'Remember the blue umbrella'}]);
   await flush();
   assert.equal(db.get('slot_default::_vec_c1')?.length, 1);
   assert.equal(db.has('_vec_c1'), false);
@@ -311,7 +323,7 @@ test('real write, semantic ranking and smart reply injection recover an older ev
       sent = options; return { ok:true, text:'I remember.' };
     } });
     c.offlineMode = offline;
-    ctx.rememberChatTurn(c, [{ text:'The blue umbrella is at the station' }], [{ text:'I will collect it' }]);
+    ctx.rememberChatTurn(c, [{ text:'The blue umbrella is at the station' }], [{ text:'I will collect it' }], [{kind:'事实',from:'user',quote:'The blue umbrella is at the station'}]);
     await flush();
     ctx.embApi.key = '';
     for(let i=0;i<15;i++) ctx.addMemoryEvent(c.id, `Unrelated conversation ${i}`, 'chat');

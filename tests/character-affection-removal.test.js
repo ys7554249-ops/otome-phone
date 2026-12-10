@@ -81,7 +81,7 @@ test('old gifts keep valid nurture effects and a gift-only item still gets a rea
 
 test('legacy status is discarded without becoming mood; custom cards keep their fields', async () => {
   const ctx = vm.createContext({
-    captureMemoryScope: () => ({valid:()=>true}),
+    captureMemoryScope: () => ({valid:()=>true,memory:{keyEvents:[]}}),
     window: {}, getApi: () => ({ key: 'test' }), store: { get: (_key, fallback) => fallback },
     getMsgs: () => [], worldBooks: [], styleBooks: [], embApi: {},
     searchMemoryByKeyword: () => [], sysPrompt: () => '', liveCtx: () => '', setTimeout, clearTimeout,

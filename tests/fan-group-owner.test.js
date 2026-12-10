@@ -277,7 +277,7 @@ for (const tavern of [false, true]) test(`main private chat prompt preserves own
     stickers: [], styleBooks: [], globalMemory: {}, memories: [], momentsData: [], C: host,
     _upcomingDateText: () => ''
   });
-  e.run(section('function sysPrompt(', 'async function fetchModels('));
+  e.run(section('function sceneTimeContext(', 'async function fetchModels('));
   e.context.charList[0].isTavernCard = tavern;
   const prompt = e.context.sysPrompt(true, e.context.charList[0], '谁是群主');
   assert.match(prompt, /MiPhone_start.*MiPhone_end.*<status>/);

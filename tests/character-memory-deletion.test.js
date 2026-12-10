@@ -15,6 +15,87 @@ const code = between('let globalMemory=', 'function refreshPlaceUnlocks(')
   + between('function _recentCheckup(', 'function liveCtx(')
   + between('window.getSmartChatReply =', '// 全局单例：监听互动卡片');
 
+test('request deduplicates after filtering and trimming; summarized old facts remain recallable', async () => {
+  let sent;
+  const {ctx,c,messages}=harness({callLLM:async options=>{sent=options;return {ok:true,text:'继续'}}});
+  const old={from:'u',replied:true,text:'旧约定周五书店见',_memoryId:'old'};
+  const recent={from:'c',text:'新的书店安排已确认',_memoryId:'recent'};
+  messages.set(c.id,[old,recent,{from:'system',isSystem:true,text:'不进入请求的内部事件'},{from:'u',text:'待回复草稿'}]);
+  ctx.store.get=(key,fallback)=>key==='maxHistoryCount'?1:fallback;
+  ctx.addMemoryEvent(c.id,old.text,'chat','online',false,[old]);
+  ctx.addMemoryEvent(c.id,recent.text,'chat','online',false,[recent]);
+  ctx.getCharMemory(c.id).keyEvents[0].summarized=true;
+  ctx.getCharMemory(c.id).summary='用户手写摘要，不含约定细节';
+  await ctx.window.getSmartChatReply('书店约定呢',c);
+  const payload=JSON.stringify(sent);
+  assert.equal(payload.split(recent.text).length-1,1);
+  assert.equal(payload.split(old.text).length-1,1);
+  assert.match(sent.messages.at(-1).content,/旧约定周五书店见/);
+  assert.doesNotMatch(sent.system,/旧约定|新的书店/);
+  assert.doesNotMatch(payload,/不进入请求的内部事件|待回复草稿/);
+});
+
+test('invalid facts retain source references, full recovery and deletion without narrative copies', async () => {
+  let prompt;
+  const {ctx,c,messages}=harness({callLLM:async options=>{prompt=options.messages[0].content;return {ok:true,text:'提炼后的约定'}}});
+  const user={from:'u',replied:true,text:'完整前文'.repeat(500)+'周五书店见'};
+  const reply={from:'c',text:'我们周五在书店见面。'};
+  messages.set(c.id,[user,reply]);
+  ctx.rememberChatTurn(c,[user],[reply],[{kind:'承诺',from:'assistant',quote:'完全编造的来源'}]);
+  const event=ctx.getCharMemory(c.id).keyEvents[0];
+  assert.equal(event.pending,true);assert.ok(event.text.length<20);
+  assert.equal(event.messageIds.length,2);
+  assert.equal(ctx.searchMemoryByKeyword(c.id,'周五书店',5).length,1);
+  assert.doesNotMatch(ctx.getMemoryPromptText(c.id),/完整前文|待提炼/);
+  assert.equal(await ctx.autoSummarizeMemory(c.id,true),true);
+  assert.match(prompt,/周五书店见/);assert.match(prompt,/完整前文/);
+  ctx.removeChatMessages(c,[user,reply],[user]);
+  assert.equal(ctx.searchMemoryByKeyword(c.id,'周五书店',5).length,0);
+  assert.equal(ctx.getCharMemory(c.id).summary,'提炼后的约定');
+});
+
+test('facts strip from complete and partial streamed output and validate the actual saved source', async () => {
+  let streamed='';
+  const facts=[{kind:'承诺',from:'assistant',quote:'周五我会到书店。'}];
+  const {ctx,c}=harness({callLLM:async options=>{
+    options.onChunk?.('周五我会到书店。<memory_facts>[{"kind":');
+    return {ok:true,text:'周五我会到书店。<memory_facts>'+JSON.stringify(facts)+'</memory_facts>'};
+  }});
+  const result=await ctx.window.getSmartChatReply('到时见',c,text=>{streamed=text});
+  assert.equal(streamed,'周五我会到书店。');assert.equal(result.text,'周五我会到书店。');
+  ctx.rememberChatTurn(c,[],[{from:'c',text:result.text}],result.memoryFacts);
+  assert.equal(ctx.getCharMemory(c.id).keyEvents[0].text,'承诺·Lin：周五我会到书店。');
+});
+
+test('legacy overlap is conservative and recent versus recall is exclusive', async () => {
+  let sent;
+  const {ctx,c,messages}=harness({callLLM:async options=>{sent=options;return {ok:true,text:'继续'}}});
+  const text='我们明确约好下周五下午三点在老书店门口见面';
+  messages.set(c.id,[{from:'c',text}]);
+  ctx.addMemoryEvent(c.id,'角色：'+text,'chat');
+  ctx.addMemoryEvent(c.id,'旧书店另一个约定','chat');
+  await ctx.window.getSmartChatReply('书店约定',c);
+  assert.equal(JSON.stringify(sent).split(text).length-1,1);
+  assert.equal(JSON.stringify(sent).split('旧书店另一个约定').length-1,1);
+  assert.equal(ctx.getCharMemory(c.id).keyEvents[0].text,'角色：'+text);
+});
+
+test('history summary marks only covered events and chat count excludes internal records', async () => {
+  const {ctx,c,messages}=harness({callLLM:async()=>({ok:true,text:'手动整理的摘要'})});
+  const old={from:'c',text:'早期事实',_memoryId:'a'}, latest={from:'c',text:'最近承诺',_memoryId:'b'};
+  messages.set(c.id,[old,{from:'system',isSystem:true,text:'日期通知'},{from:'c',isCard:true,text:'附加卡片'},latest,{from:'u',image:'image-only'}]);
+  ctx.addMemoryEvent(c.id,old.text,'chat','online',false,[old]);
+  ctx.addMemoryEvent(c.id,latest.text,'chat','online',false,[latest]);
+  assert.equal(ctx.getChatMessages(c.id).length,3);
+  assert.equal(await ctx.summarizeMemoryHistory(c.id,'1'),true);
+  const events=ctx.getCharMemory(c.id).keyEvents;
+  assert.equal(events[0].summarized,undefined);assert.equal(events[1].summarized,true);
+  assert.doesNotMatch(ctx.getMemoryPromptText(c.id),/最近承诺/);
+  assert.equal(ctx.searchMemoryByKeyword(c.id,'最近承诺',5).length,1);
+  c.currentGreeting=1;
+  assert.equal(ctx.searchMemoryByKeyword(c.id,'最近承诺',5).length,0);
+});
+
 function harness(extra = {}) {
   const c = { id: 'c1', name: 'Lin', mood: '平静', status: '看书', offlineMode: true };
   const messages = new Map();
@@ -39,12 +120,81 @@ function harness(extra = {}) {
     window: {}, worldBooks: [], styleBooks: [],
     _personaAvatarB64: async () => null,
     liveCtx: role => `live:${role.mood}/${role.status}`,
-    sysPrompt: (_stable, role) => ctx.getMemoryPromptText(role.id),
+    sysPrompt: (_stable, role, _text, _context, options) => ctx.getMemoryPromptText(role.id, options),
     ...extra,
   };
   vm.runInNewContext(code, ctx);
   return { ctx, c, messages, db, notices };
 }
+
+test('online scene time requires evidence, persists across modes and clears reversibly', async () => {
+  let output = '早上好\n[剧情时间:08:00]';
+  const { ctx, c, messages } = harness({ callLLM: async () => ({ok:true,text:output}) });
+  c.offlineMode = false;
+  const reply = text => ctx.window.getSmartChatReply(text,c);
+  assert.equal((await reply('你好')).state.storyTimeline, undefined);
+  output += '[时间依据:当前场景是早上八点]';
+  assert.equal((await reply('你好')).state.storyTimeline, undefined);
+  const first = await reply('当前场景是早上八点');
+  assert.equal(first.state.storyTimeline, '08:00');
+  assert.doesNotMatch(first.text,/剧情时间|时间依据/);
+  const saved = {from:'c',mode:'online',text:first.text};
+  ctx.recordChatState(c,saved,first.state);
+  messages.set(c.id,[saved]);
+  c.offlineMode = true;
+  output = '继续\n[剧情时间:08:05]';
+  assert.equal((await reply('继续')).state.storyTimeline,'08:05');
+  c.offlineMode = false;
+  c.isTavernCard = true;
+  output = '<status>心情：平静</status>\n继续\n[剧情时间:第二天清晨]';
+  assert.equal((await reply('跳到第二天清晨')).state.storyTimeline,'第二天清晨');
+  output = '继续\n[剧情时间:清除][时间依据:清除场景时间，恢复现实时间]';
+  assert.equal((await reply('你好')).state.storyTimeline,undefined);
+  const cleared = await reply('清除场景时间，恢复现实时间');
+  const clearMessage = {from:'c',mode:'online',text:cleared.text};
+  ctx.recordChatState(c,clearMessage,cleared.state);
+  assert.equal(c.storyTimeline,'');
+  ctx.removeChatMessages(c,[saved,clearMessage],[clearMessage]);
+  assert.equal(c.storyTimeline,'08:00');
+  ctx.removeChatMessages(c,[saved],[saved]);
+  assert.equal(c.storyTimeline,'');
+});
+
+test('time evidence uses the requested character and retained user history', async () => {
+  const {ctx,c,messages} = harness({callLLM:async()=>({ok:true,text:'继续\n[剧情时间:黄昏][时间依据:场景恒为黄昏]'})});
+  c.offlineMode=false;
+  c.personality='场景恒为黄昏';
+  assert.equal((await ctx.window.getSmartChatReply('继续',c)).state.storyTimeline,'黄昏');
+  c.personality='普通朋友';
+  messages.set(c.id,[{from:'c',text:'场景恒为黄昏'},{from:'u',text:'场景恒为黄昏',replied:false}]);
+  assert.equal((await ctx.window.getSmartChatReply('继续',c)).state.storyTimeline,undefined);
+  messages.set(c.id,[{from:'u',text:'场景恒为黄昏',replied:true}]);
+  assert.equal((await ctx.window.getSmartChatReply('继续',c)).state.storyTimeline,'黄昏');
+});
+
+test('advance assembles retained history once and places continuation only in system instructions', async () => {
+  let request;
+  const { ctx, c } = harness({ callLLM: async options => {
+    request = options;
+    return { ok: true, text: '继续准备面试' };
+  } });
+  for (const offline of [false, true]) {
+    c.offlineMode = offline;
+    const user = { from: 'u', text: '明天面试需要准备', replied: true };
+    const kept = { from: 'c', text: '先准备介绍' };
+    const removed = { from: 'c', text: '已删除的回复' };
+    for (const history of [[user, kept, removed], [user, removed]]) {
+      ctx.removeChatMessages(c, history, [removed]);
+      await ctx.window.getSmartChatReply([], c, null, { advance: true, userMessages: [] });
+      assert.deepEqual(JSON.parse(JSON.stringify(request.messages)), history.filter(m => m !== removed).map(m => ({
+        role: m.from === 'u' ? 'user' : 'assistant', content: m.text,
+      })));
+      assert.match(request.system, /系统续写指令/);
+      assert.match(request.system, /承接用户已经表达的内容/);
+      assert.doesNotMatch(request.system, /我有一段时间没找你了|我没有说话|用户发送了一张图片/);
+    }
+  }
+});
 
 test('history recovery includes earliest legacy messages and splits long messages without truncation', async () => {
   const prompts = [], progress = [];
@@ -172,9 +322,9 @@ test('deletion unwinds state, removes only the linked duplicate turn and preserv
   const deletedUser = { from: 'u', mode: 'offline', text: '桥边的争吵', replied: true };
   const quoted = { from: 'u', mode: 'online', text: '继续', quote: { text: deletedUser.text } };
   ctx.recordChatState(c, old, { mood: '期待', status: '等车' });
-  ctx.rememberChatTurn(c, [], [old]);
+  ctx.rememberChatTurn(c, [], [old], [{kind:'事实',from:'assistant',quote:old.text}]);
   ctx.recordChatState(c, removed, { mood: '生气', status: '争执', storyTimeline: '三年后' });
-  ctx.rememberChatTurn(c, [deletedUser], [removed]);
+  ctx.rememberChatTurn(c, [deletedUser], [removed], [{kind:'事实',from:'user',quote:deletedUser.text}]);
   const mem = ctx.getCharMemory(c.id);
   const [keptEvent, droppedEvent] = mem.keyEvents;
   db.set(ctx._vecKey(c.id), [keptEvent, droppedEvent].map(e => ({ ...e, text:e.text.slice(0,500), emb: [1, 0], space:ctx._embeddingSpace() })));
@@ -309,7 +459,7 @@ test('online chat gives stalled retrieval its independent four-second deadline',
   assert.equal((await reply).text, '周五见。');
   const parts = sent.messages.at(-1).content;
   assert.equal(parts.find(part => part.type === 'image_url').image_url.url, c.avatar);
-  assert.match(parts.at(-1).text, /旧书店约好周五见面/);
+  assert.match(JSON.stringify(sent), /旧书店约好周五见面/);
 });
 
 test('offline replies also bound retrieval independently of avatars', async () => {
