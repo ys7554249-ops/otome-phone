@@ -941,6 +941,7 @@ let currentTts=null
 function playNextAudio() {
   if (window.audioQueue.length === 0) {
     window.isAudioPlaying = false;
+    if(typeof resumeMusicAfterVoice==='function')resumeMusicAfterVoice()
     return;
   }
   window.isAudioPlaying = true;
@@ -958,6 +959,7 @@ function playNextAudio() {
     playNextAudio()
   }}
   currentTts=entry
+  if(window._mAudio){window._mAudio.pause();if(musicState.playing)musicResumeAfterVoice=true}
   a.onended=a.onerror=entry.finish
   a.play().catch(entry.finish)
 }
@@ -2503,6 +2505,22 @@ function saveMusicState(){store.set('musicState',musicState)}
 
 window._mAudio=null
 window._mAnimFrame=null
+let musicPlayVersion=0
+let musicPlayOnce=false
+let musicResumeAfterVoice=false
+musicState.playing=false
+
+function resumeMusicAfterVoice(){
+  const audio=window._mAudio
+  if(!audio||!audio.src||!musicState.playing||window.isAudioPlaying||!musicResumeAfterVoice)return
+  musicResumeAfterVoice=false
+  const version=musicPlayVersion
+  audio.play().catch(()=>{
+    if(version!==musicPlayVersion)return
+    musicState.playing=false
+    saveMusicState();updateMusicWidgets()
+  })
+}
 
 async function saveAudioBlob(blob){
   const id='aud_'+uid()
@@ -2520,28 +2538,37 @@ function getMusicPlayer(){
   return window._mAudio
 }
 
-async function playMusicAt(idx){
+async function playMusicAt(idx,once=false){
   if(idx<0||idx>=musicList.length)return
   const song=musicList[idx]
   const audio=getMusicPlayer()
+  const version=++musicPlayVersion
+  musicPlayOnce=once
+  musicResumeAfterVoice=false
+  musicState.idx=idx
+  musicState.playing=true
+  audio.onended=null
   
   // 停掉旧的
   audio.pause()
+  musicResumeAfterVoice=false
   
   let src=song.url||''
   if(song.audioId){
     src=await loadAudioBlob(song.audioId)
   }
-  if(!src){alert('音频源丢失');return}
+  if(version!==musicPlayVersion)return
+  if(!src){musicState.playing=false;saveMusicState();updateMusicWidgets();alert('音频源丢失');return}
   
   audio.src=src
-  audio.play().catch(e=>console.log('播放失败:',e))
-  musicState.idx=idx
-  musicState.playing=true
+  if(window.isAudioPlaying){musicResumeAfterVoice=true;audio.pause()}
+  else audio.play().catch(()=>{})
   saveMusicState()
   
   audio.onended=()=>{
-    if(musicState.mode==='single'){audio.currentTime=0;audio.play()}
+    if(version!==musicPlayVersion||!musicState.playing)return
+    if(musicPlayOnce){musicState.playing=false;musicResumeAfterVoice=false;saveMusicState();updateMusicWidgets();return}
+    if(musicState.mode==='single'){audio.currentTime=0;if(window.isAudioPlaying){musicResumeAfterVoice=true;audio.pause()}else audio.play()}
     else if(musicState.mode==='shuffle'){playMusicAt(Math.floor(Math.random()*musicList.length))}
     else{playMusicAt((idx+1)%musicList.length)}
   }
@@ -2551,8 +2578,9 @@ async function playMusicAt(idx){
 
 function toggleMusic(){
   const audio=getMusicPlayer()
-  if(musicState.playing){audio.pause();musicState.playing=false}
-  else{if(musicState.idx>=0)audio.play().catch(()=>{});else if(musicList.length)playMusicAt(0);musicState.playing=true}
+  if(musicState.playing){musicState.playing=false;musicResumeAfterVoice=false;audio.pause()}
+  else if(audio.src){musicState.playing=true;if(window.isAudioPlaying)musicResumeAfterVoice=true;else audio.play().catch(()=>{})}
+  else if(musicList.length){playMusicAt(musicState.idx>=0?musicState.idx:0,musicPlayOnce)}
   saveMusicState()
   updateMusicWidgets()
 }
@@ -2580,6 +2608,11 @@ function updateMusicWidgets(){
   if(wt)wt.textContent=song?.title||'未播放'
   if(wa)wa.textContent=song?.artist||'添加音乐开始'
   if(wpb)wpb.innerHTML=musicState.playing?pauseIcon():playIcon()
+  if(typeof document!=='undefined')document.querySelectorAll('._chatmusicplay').forEach(el=>{
+    const active=decodeURIComponent(el.dataset.title||'')===song?.title&&decodeURIComponent(el.dataset.artist||'')===song?.artist
+    const label=el.querySelector('._musicstatus')
+    if(label)label.textContent=active&&musicState.playing?'暂停':'播放'
+  })
 }
 
 function playIcon(c='#fff',s=18){return`<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="${c}" stroke="none"><path d="M8 5v14l11-7z"/></svg>`}
@@ -5473,7 +5506,7 @@ ${store.get('autoImageEnabled',false)
    示例：我喜欢你 [撤回]
    撤回后对方会看到"对方撤回了一条消息"。一次回复最多撤回一条，别滥用。适合口是心非/说漏嘴/发错人的场景。
 13.【点歌功能】你可以根据聊天氛围、你的心情、或者想对对方表达的情绪，主动点一首歌分享给对方！格式：[点歌:歌名-歌手]
-   示例：[点歌:晴天-周杰伦]  [点歌:Love Story-Taylor Swift]  [点歌:起风了-买辣椒也用券]
+   歌名和歌手填写你根据当前话题选择的真实歌曲。参考聊天中自己已分享的[音乐]记录，除非对方明确要求重听，否则选择不同的歌曲。记住自己分享的歌名与歌手，后续追问时根据记录回答。
    系统会自动搜索并播放这首歌，对方会看到一个音乐卡片。
    什么时候点歌：聊到音乐话题时、想表达某种心情时、想哄对方开心时、对方心情不好时、深夜聊天氛围好的时候。
    不要每次都点歌，偶尔来一首才有惊喜感。点歌时可以配一句话，比如"这首歌让我想到你 [点歌:xxx-xxx]"。
@@ -13409,7 +13442,7 @@ if(_htmlCardHit){
       </div>
       <div style="display:flex;align-items:center;gap:4px;padding:4px 10px;background:${n?'rgba(255,255,255,.04)':'#fafafa'};border-top:1px solid ${n?'rgba(255,255,255,.06)':'#f0f0f0'}">
         <svg width="10" height="10" viewBox="0 0 24 24" fill="${n?'#c8a8d0':'var(--rose-d)'}" stroke="none"><path d="M8 5v14l11-7z"/></svg>
-        <span style="font-size:9px;color:${n?'#a898b8':'#bbb'}">音乐</span>
+        <span class="_musicstatus" style="font-size:9px;color:${n?'#a898b8':'#bbb'}">${musicState.playing&&musicList[musicState.idx]?.title===mcTitle&&musicList[musicState.idx]?.artist===mcArtist?'暂停':'播放'}</span>
       </div>
     </div>`
       }else if(txt.startsWith('[图片]') && !/<(?:status|ztl|plot|StatusBar)\b/i.test(txt)){
@@ -15486,8 +15519,8 @@ if(musicPlayBtn){
       saveMusicList()
       idx=musicList.length-1
     }
-    playMusicAt(idx)
-    showToast('正在播放：'+title)
+    if(musicState.idx===idx&&getMusicPlayer().src){musicPlayOnce=true;toggleMusic()}
+    else playMusicAt(idx,true)
   }
   return;
 }
@@ -16714,15 +16747,18 @@ if(!c.offlineMode && ttsApi.autoVoice===true && store.get('autoVoiceEnabled',tru
     autoSummarizeMemory(targetCharId);
 
     // === 角色点歌：异步搜索并自动播放 ===
-    const _djItems=newArr.filter(m=>m._needMusicSearch)
+    const _djItems=newArr.slice(firstReplyIndex).filter(m=>m._needMusicSearch)
     if(_djItems.length){
       ;(async()=>{
         for(const dm of _djItems){
           const kw=dm._needMusicSearch
           try{
-            const results=await _itunesSearch(kw,3)
+            const results=await _itunesSearch(kw.replace(/[-—~～]/g,' '),10)
             if(results.length){
-              const s=results[0]
+              const parts=kw.split(/[-—~～]/).map(s=>s.trim())
+              const norm=s=>String(s||'').toLowerCase().replace(/[\s\p{P}]/gu,'')
+              const s=results.find(s=>norm(s.title)===norm(parts[0])&&(!parts[1]||norm(s.artist).includes(norm(parts[1]))))
+              if(!s){showToast('未找到匹配歌曲：'+kw);continue}
               let playUrl='',playTitle=s.title,playArtist=s.artist
               if(_userMusicApi()){
                 const full=await _userSearch(s.title+' '+s.artist,1)
@@ -16736,15 +16772,15 @@ if(!c.offlineMode && ttsApi.autoVoice===true && store.get('autoVoiceEnabled',tru
                   saveMusicList()
                   idx=musicList.length-1
                 }
-                if(chatAutoVoiceEnabled())playMusicAt(idx)
                 // 回写musicCard数据到消息
                 const _dArr=getMsgs(targetCharId)
-                const _di=_dArr.findIndex(m=>m._needMusicSearch===kw)
+                const _di=_dArr.findIndex(m=>m._needMusicSearch===kw&&m.time===dm.time)
                 if(_di>=0){
                   _dArr[_di].musicCard={title:playTitle,artist:playArtist,cover:s.cover||'',url:playUrl}
                   _dArr[_di].text=`[音乐] ${playTitle} - ${playArtist}`
                   delete _dArr[_di]._needMusicSearch
                   saveMsgs(targetCharId,_dArr)
+                  if(chatAutoVoiceEnabled()&&!c.isBlocked&&activeCharId===targetCharId)playMusicAt(idx,true)
                   if(document.getElementById('_msglist')&&activeCharId===targetCharId){window._chatForceBottom=true;render('chat')}
                 }
                 showToast(`${c.name}点了一首「${playTitle}」`)

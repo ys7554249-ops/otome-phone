@@ -101,6 +101,39 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
     await page.locator('#_sw_autovoice').uncheck();
     await reply('[语音回复] 全局关闭');
     assert.equal(requests, 4);
+    await page.evaluate(() => {
+      saveMsgs(activeCharId, [{ from: 'c', text: '[音乐] Test Song - Test Artist', time: '12:00',
+        musicCard: { title: 'Test Song', artist: 'Test Artist', url: 'https://music.invalid/song.wav' } }]);
+      render('chat');
+    });
+    const card = page.locator('._chatmusicplay');
+    await card.click();
+    assert.equal(await card.locator('._musicstatus').textContent(), '暂停');
+    await page.evaluate(() => { window._mAudio.currentTime = 7; });
+    await card.click();
+    assert.equal(await page.evaluate(() => musicState.playing), false);
+    await card.click();
+    assert.equal(await page.evaluate(() => window._mAudio.currentTime), 7);
+    await page.evaluate(() => { playTtsUrl('https://tts.invalid/manual.wav', 'test'); });
+    const beforeResume = await page.evaluate(() => testPlays.length);
+    await page.evaluate(() => currentTts.finish());
+    await page.waitForFunction(count => testPlays.length === count, beforeResume + 1);
+    assert.equal(await page.evaluate(() => testPlays.length), beforeResume + 1);
+    await page.evaluate(() => { window.testVoiceFinish = null; playTtsUrl('https://tts.invalid/manual.wav', 'test'); });
+    await page.waitForFunction(() => window.isAudioPlaying && currentTts !== null);
+    await page.evaluate(() => { window.testVoiceFinish = currentTts.finish; });
+    await card.click();
+    const beforeStop = await page.evaluate(() => testPlays.length);
+    await page.evaluate(() => window.testVoiceFinish());
+    await page.waitForFunction(() => currentTts === null && !window.isAudioPlaying);
+    assert.equal(await page.evaluate(() => testPlays.length), beforeStop);
+    await card.click();
+    const beforeEnd = await page.evaluate(() => testPlays.length);
+    await page.evaluate(() => window._mAudio.dispatchEvent(new Event('ended')));
+    assert.equal(await page.evaluate(() => musicState.playing), false);
+    assert.equal(await page.evaluate(() => testPlays.length), beforeEnd);
+    assert.equal(await card.locator('._musicstatus').textContent(), '播放');
+    console.log('PASS: music card pause/resume, voice interruption, manual pause and single playback');
     console.log('PASS: real chat reply, parser, rendering, manual click, genTTS, queue, settings opt-in and async opt-out');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

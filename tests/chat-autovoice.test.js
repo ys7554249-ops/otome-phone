@@ -103,6 +103,96 @@ test('queued automatic audio rechecks permission while manual audio still plays'
   assert.deepEqual(played, ['manual', 'next-manual']);
   assert.deepEqual(revoked, ['manual', 'automatic']);
 });
+test('voice completion releases music and cancellation stops the active voice', () => {
+  const played = [], paused = [], revoked = [];
+  const ctx = {
+    window: {}, URL: { revokeObjectURL: url => revoked.push(url) },
+    Audio: function(url) {
+      this.src = url; this.play = () => { played.push(url); return Promise.resolve(); };
+      this.pause = () => paused.push(url);
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(html.slice(html.indexOf('window.audioQueue = [];'), html.indexOf('// ===== 主题 =====')), ctx);
+  ctx.playTtsUrl('voice', 'chat-auto-audio');
+  assert.deepEqual(played, ['voice']);
+  vm.runInContext("stopOwnedTts('chat-auto-audio');", ctx);
+  assert.deepEqual(paused, ['voice']);
+  assert.equal(ctx.window.isAudioPlaying, false);
+  assert.deepEqual(revoked, ['voice']);
+});
+test('music ends after one play in list mode and respects pause and resume', async () => {
+  const music = html.slice(html.indexOf('let musicList=store.get('), html.indexOf('function updateMusicWidgets()'));
+  const played = [], paused = [];
+  const audio = {
+    volume: 1, currentTime: 0, src: '', onended: null,
+    play() { played.push(this.src); return Promise.resolve(); },
+    pause() { paused.push(this.src); },
+  };
+  const ctx = {
+    store: { get: (key, fallback) => key === 'musicList' ? [{ title: 'Song', url: 'song-url' }] : fallback, set() {} },
+    window: {}, Audio: function() { return audio; }, document: { querySelectorAll: () => [] },
+    musicState: undefined, musicList: undefined, updateMusicWidgets() {},
+    saveMusicState() {}, loadAudioBlob: async id => id, alert() {},
+    playTtsUrl(url, owner) { this.queuedMusic = { url, owner }; }, stopOwnedTts(owner) { this.stoppedOwner = owner; },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(music, ctx);
+  await ctx.playMusicAt(0, true);
+  audio.onended();
+  assert.deepEqual(played, ['song-url']);
+  assert.equal(vm.runInContext('musicState.playing', ctx), false);
+  ctx.toggleMusic();
+  assert.deepEqual(paused, ['']);
+  ctx.toggleMusic();
+  assert.equal(played.length, 2);
+  ctx.window.isAudioPlaying = true;
+  ctx.toggleMusic();
+  assert.equal(played.length, 2);
+  ctx.toggleMusic();
+  ctx.window.isAudioPlaying = false;
+  ctx.resumeMusicAfterVoice();
+  assert.equal(played.length, 2, 'manual pause survives voice completion');
+});
+test('music resumes after voice only when still playing and matches requested track', async () => {
+  const music = html.slice(html.indexOf('let musicList=store.get('), html.indexOf('function updateMusicWidgets()'));
+  const played = [], paused = [];
+  const audio = {
+    volume: 1, currentTime: 0, src: '', onended: null,
+    play() { played.push(this.src); return Promise.resolve(); },
+    pause() { paused.push(this.src); },
+  };
+  const ctx = {
+    store: { get: (key, fallback) => key === 'musicList' ? [{ title: 'Song', url: 'song-url' }] : fallback, set() {} },
+    window: {}, Audio: function() { return audio; }, document: { querySelectorAll: () => [] },
+    musicState: undefined, musicList: undefined, updateMusicWidgets() {},
+    saveMusicState() {}, loadAudioBlob: async id => id, alert() {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(music, ctx);
+  ctx.window.isAudioPlaying = true;
+  await ctx.playMusicAt(0, true);
+  assert.deepEqual(played, []);
+  ctx.window.isAudioPlaying = false;
+  ctx.resumeMusicAfterVoice();
+  assert.deepEqual(played, ['song-url']);
+  ctx.toggleMusic();
+  ctx.resumeMusicAfterVoice();
+  assert.deepEqual(played, ['song-url']);
+
+  const start = html.indexOf('// 聊天内音乐卡片播放');
+  const end = html.indexOf('// 引用', start);
+  const handler = html.slice(start, end);
+  const card = { dataset: { url: encodeURIComponent('song-url'), title: 'Song', artist: 'Artist' } };
+  const event = { target: { closest: selector => selector === '._chatmusicplay' ? card : null } };
+  ctx.e = event;
+  vm.runInContext("musicState.idx=0;musicState.playing=true;musicList[0].artist='Artist'", ctx);
+  ctx.getMusicPlayer = () => audio;
+  ctx.toggleMusic = () => { ctx.toggled = true; };
+  ctx.playMusicAt = (idx, once) => { ctx.playRequest = [idx, once]; };
+  vm.runInContext('(function(){' + handler + '})()', ctx);
+  assert.equal(ctx.toggled, true);
+});
 test('stream display, proactive writers and group history rendering contain no synthesis or playback', () => {
   for (const [from, to] of [
     ['function _bindChatStream(', 'function _bindChatReplyButton('],
