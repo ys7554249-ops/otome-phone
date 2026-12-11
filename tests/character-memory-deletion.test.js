@@ -447,7 +447,7 @@ test('online chat gives stalled retrieval its independent four-second deadline',
   ctx.addMemoryEvent(c.id, '旧书店约好周五见面', 'chat', 'online');
   ctx.embApi.key = 'test';
   ctx.searchMemoryByVector = () => { searched = true; return stalled; };
-  const reply = ctx.window.getSmartChatReply(['还记得旧书店吗？'], c);
+  const reply = ctx.window.getSmartChatReply(['你的头像是在旧书店拍的吗？'], c);
   await Promise.resolve();
   assert.equal(avatarRole, c);
   assert.equal(searched, true);

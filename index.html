@@ -5170,7 +5170,7 @@ ${c.personality}
 【你是谁——这是你的全部，必须吃透每一个细节】
 ${c.personality||'未设定，请你自己塑造一个鲜活立体、有血有肉的人'}
 
-你的头像和对方的头像都会通过图片传给你，你自己看就行，不要凭空编造头像内容。
+明确讨论头像时，系统会按需提供双方当前头像作为资料参考。头像来自个人资料，不代表用户本轮发图、自拍或换头像；只有标注为本轮聊天附件的图片才是本轮发送的图片。未提供的图片内容不得猜测，用户只提到照片时不得拿头像代替照片。
 【头像更换规则】你有一个头像库，可以用 [换头像] 标签来更换头像（该标签不会展示给对方）。
 但你是否换头像、多久换一次，完全取决于你的性格：
 - 如果你是爱自拍、爱臭美、社交达人型性格：你可能隔三差五就想换个头像，心情好了换，拍了好看的照片也换
@@ -5796,8 +5796,8 @@ ${_fillCharUser(card.template||'',c)}
     }
   }
 
-  // 注入用户头像图片
-  const _avB64=await _personaAvatarB64(c)
+  // Load profile imagery only for an explicit avatar discussion.
+  const _avB64=/(头像|\bavatars?\b|\bprofile\s+(?:pictures?|photos?)\b)/i.test(userMsgText||'') ? await _personaAvatarB64(c) : null
   if(!scope.valid())return ''
   if(_avB64){
     for(let i=hist.length-1;i>=0;i--){
@@ -5811,7 +5811,7 @@ ${_fillCharUser(card.template||'',c)}
           content:[
             {
               type:'text',
-              text:'请先查看下面这张用户头像，再回复消息。不要猜测没有看清的内容；如果确实看不清，就直接说看不清。'
+              text:'【个人资料参考：用户当前头像】此图来自资料设置，不是本轮聊天附件，不代表用户发送自拍或更换头像。仅用于回答头像相关问题。'
             },
             {
               type:'image_url',
@@ -11223,11 +11223,12 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       ? requestOptions.userMessages.find(m=>m.image)
       : chatMessages.find(m=>m.from==='u'&&!m.replied&&m.image);
     if(requestOptions.signal?.aborted) return {text:'', thoughts:'', err:'请求已取消'};
-    const personaAvatar = Promise.resolve().then(()=>_personaAvatarB64(c));
+    const _avatarRequested = !requestOptions.advance && /(头像|\bavatars?\b|\bprofile\s+(?:pictures?|photos?)\b)/i.test(userMsgStr||'');
+    const personaAvatar = _avatarRequested ? Promise.resolve().then(()=>_personaAvatarB64(c)) : Promise.resolve(null);
 
     // 🌟 提取角色自己的当前头像，喂给大模型的眼睛
     const characterAvatar = (async()=>{
-      if (c.avatar) {
+      if (_avatarRequested && c.avatar) {
         if (c.avatar.startsWith('data:image')) {
           return c.avatar;
         } else {
@@ -11299,27 +11300,27 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     const advancePrompt = requestOptions.advance
       ? '【系统续写指令】请基于当前保留的对话历史继续角色的下一段回应，承接用户已经表达的内容与当前情境。推进按钮仅请求续写，不代表用户的新发言，也不表示用户沉默、未回复、不理睬或已经离开；不得据此假定时间流逝。仅以保留的历史为依据。'
       : '';
-    const _uText = (advancePrompt || userMsgStr || '（用户发送了一张图片）') + _promptAdd + forcedTag + _jbText + liveCtx(c) + memoryContext + (checkup ? _checkupReplyPrompt(checkup) : '');
+    const _uText = (advancePrompt || userMsgStr || (_chatImgB64 ? '（用户发送了一张图片）' : '')) + _promptAdd + forcedTag + _jbText + liveCtx(c) + memoryContext + (checkup ? _checkupReplyPrompt(checkup) : '');
     if(!requestOptions.advance && (_avB64 || _charAvUrl || _chatImgB64)){
       const _parts = [];
       if(_charAvUrl){
-        _parts.push({ type: 'text', text: `【你（${c.name}）当前正在使用的微信/聊天头像图片】：` });
+        _parts.push({ type: 'text', text: `【个人资料参考：角色（${c.name}）当前聊天头像，非本轮附件】：` });
         _parts.push({ type: 'image_url', image_url: { url: _charAvUrl } });
       }
       if(_avB64){
-        _parts.push({ type: 'text', text: `【对方马甲（${(P().name||'我')}）的头像照片】：` });
+        _parts.push({ type: 'text', text: `【个人资料参考：用户（${((personaList.find(p=>p.id===c.bindPersonaId)||P()).name||'我')}）当前聊天头像，非本轮附件】：` });
         _parts.push({ type: 'image_url', image_url: { url: _avB64 } });
       }
       if(_chatImgB64){
-        _parts.push({ type: 'text', text: `【用户在聊天窗口中发送的大图照片】：` });
+        _parts.push({ type: 'text', text: `【本轮聊天附件：用户实际发送的图片】：` });
         _parts.push({ type: 'image_url', image_url: { url: _chatImgB64 } });
       }
-      _parts.push({ type: 'text', text: _uText });
+      _parts.push({ type: 'text', text: '【本轮用户消息】\n' + _uText });
       hist.push({ role: 'user', content: _parts });
     } else if(!requestOptions.advance) {
       hist.push({ role: 'user', content: _uText });
     }
-    const sys = sysPrompt(true,c,userMsgStr||'',false,{recent}) + (requestOptions.advance ? '\n\n' + _uText : '');
+    const sys = sysPrompt(true,c,userMsgStr||'',false,{recent}) + '\n【图片来源规则】个人资料参考中的头像仅用于头像相关问题，不代表用户本轮发送图片、自拍或更换头像。仅以“本轮聊天附件”判断实际发图；没有附件时，不得用头像代替用户提到的照片，也不得声称看到了该照片。' + (requestOptions.advance ? '\n\n' + _uText : '');
     // 前缀缓存诊断：只要 system 变了，本轮整段历史都无法命中缓存
     try{
       const _hash = str => { let h=0; for(let i=0;i<str.length;i++) h=(h*31+str.charCodeAt(i))|0; return h }

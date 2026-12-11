@@ -217,7 +217,7 @@ test('semantic results arriving after avatar deadline are included without retri
     callLLM:async options=>{sent=options;return {ok:true,text:'reply'};},
   });
   ctx.searchMemoryByVector=()=>new Promise(resolve=>release=resolve);
-  const reply=ctx.window.getSmartChatReply('a relevant query',c);
+  const reply=ctx.window.getSmartChatReply('a relevant avatar query',c);
   timers.get(1200)();await flush();
   assert.equal(sent,undefined);
   release([{text:'LATE_SEMANTIC_FACT'}]);await reply;
