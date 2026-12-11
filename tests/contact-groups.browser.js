@@ -6,25 +6,52 @@ const {chromium} = require('/usr/local/lib/node_modules/playwright');
   const browser = await chromium.launch({headless:true});
   try {
     const context = await browser.newContext({serviceWorkers:'block', viewport:{width:390,height:844}});
-    // Serve local assets in-process; every other request is blocked, including model APIs.
+    // Use the running preview; block external requests, including model APIs.
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
-      if (url.origin === 'http://contacts.test' && ['/', '/skin-plum.css', '/desktop-css.js', '/desktop-widgets.css', '/desktop-widgets.js', '/desktop-studio.js', '/icon.svg', '/manifest.json'].includes(url.pathname)) {
-        const file = path.join(__dirname, '..', url.pathname === '/' ? 'index.html' : url.pathname);
-        return route.fulfill({body:fs.readFileSync(file),contentType:url.pathname === '/' ? 'text/html' : url.pathname.endsWith('.css') ? 'text/css' : url.pathname.endsWith('.js') ? 'text/javascript' : 'text/plain'});
-      }
+      if (url.origin === 'http://127.0.0.1:8000') return route.continue();
       return route.abort();
     });
     const page = await context.newPage();
-    await page.goto('http://contacts.test/');
+    const response = await page.goto('http://127.0.0.1:8000/');
+    assert.equal(await response.text(), fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8'));
     await page.locator('#_homeslider').waitFor();
     await page.evaluate(async () => {
       charList=[{id:'a',name:'Alice',bindPersonaId:activePersonaId,status:'hello'},{id:'b',name:'Bob',bindPersonaId:activePersonaId,contactGroupId:'orphan'},{id:'h',name:'Hidden',bindPersonaId:activePersonaId,isHidden:true},{id:'o',name:'Other',bindPersonaId:'other'}];
-      saveCharList();await dataDB.set(store._realKey('charList'),charList);render('msglist');
+      saveCharList();await dataDB.set(store._realKey('charList'),charList);
     });
+    await page.locator('#_app_msg').click();
     assert.equal(await page.locator('._msgenter').count(),2);
-    const open = () => page.getByRole('button',{name:'管理分组',exact:true}).click();
+    await page.evaluate(() => {
+      charList.find(c => c.id === 'b').name = 'LongContactName'.repeat(12);
+      render('msglist');
+    });
+    for (const width of [320, 390, 1280]) {
+      await page.setViewportSize({width,height:900});
+      const layout = await page.evaluate(() => {
+        const group = document.querySelector('._contact_group'), row = document.querySelector('._msgenter');
+        return { groupBorder:getComputedStyle(group).borderTopWidth, rowBorder:getComputedStyle(row).borderTopWidth,
+          background:getComputedStyle(row).backgroundColor, gap:row.getBoundingClientRect().left-group.getBoundingClientRect().left,
+          overflow:document.documentElement.scrollWidth>innerWidth || [...document.querySelectorAll('._msgenter')].some(el => el.scrollWidth > el.clientWidth), arrow:!!group.querySelector('svg') };
+      });
+      assert.deepEqual(layout,{groupBorder:'0px',rowBorder:'0px',background:'rgba(0, 0, 0, 0)',gap:0,overflow:false,arrow:true});
+      assert.equal(await page.getByRole('button',{name:'管理分组',exact:true}).isVisible(),false);
+    }
+    await page.setViewportSize({width:390,height:844});
+    const open = async () => {
+      await page.getByRole('button',{name:'微聊菜单',exact:true}).click();
+      await page.getByRole('button',{name:'管理分组',exact:true}).click();
+    };
     await open();
+    await page.getByLabel('分组名称',{exact:true}).fill('Draft');
+    await page.getByRole('button',{name:'完成',exact:true}).click();
+    assert.equal(await page.getByRole('dialog').count(),1);
+    assert.match(await page.locator('[data-group-list]').textContent(),/Draft/);
+    await page.getByLabel('Alice的分组').selectOption({label:'Draft'});
+    assert.equal(await page.getByRole('dialog').count(),1);
+    assert.equal(await page.getByLabel('Alice的分组').inputValue(),await page.evaluate(()=>charList.find(c=>c.id==='a').contactGroupId));
+    await page.getByRole('button',{name:'删除',exact:true}).click();
+    await page.getByRole('button',{name:'确认删除分组',exact:true}).click();
     await page.getByLabel('分组名称',{exact:true}).fill('  Friends  ');
     await page.getByRole('button',{name:'新建分组',exact:true}).press('Enter');
     await page.getByLabel('分组名称',{exact:true}).fill(' Friends ');
@@ -76,7 +103,7 @@ const {chromium} = require('/usr/local/lib/node_modules/playwright');
     assert.equal(await page.getByLabel('Alice的分组').inputValue(),'');
     await page.keyboard.press('Escape');
     assert.equal(await page.getByRole('dialog').count(),0);
-    assert.equal(await page.getByRole('button',{name:'管理分组',exact:true}).evaluate(el=>el===document.activeElement),true);
+    assert.equal(await page.getByRole('button',{name:'微聊菜单',exact:true}).evaluate(el=>el===document.activeElement),true);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.setViewportSize({width:1280,height:900});
     assert.equal(await page.locator('._msgenter').count(),2);
@@ -84,6 +111,6 @@ const {chromium} = require('/usr/local/lib/node_modules/playwright');
     await page.evaluate(()=>{activePersonaId='other';render('msglist');});
     assert.equal(await page.locator('._msgenter').count(),1);
     assert.match(await page.locator('._msgenter').textContent(),/Other/);
-    console.log('PASS contact groups: real DOM CRUD, keyboard, search, refresh, orphan, persona, export/import, mobile/desktop; all network mocked');
+    console.log('PASS contact groups: real DOM CRUD, keyboard, search, refresh, orphan, persona, export/import, 320/390/1280px flat layout and long names; external network blocked');
   } finally {await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

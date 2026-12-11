@@ -7822,9 +7822,17 @@ function openContactGroups(onChange) {
         try { changeContactGroup(action, id, value); onChange(); return true; }
         catch (error) { mb.querySelector('[data-group-error]').textContent = error.message; return false; }
       };
+      const saveName = () => {
+        if (!run(editing === null ? 'create' : 'rename', editing, input.value)) return false;
+        editing = null;
+        draw();
+        mb.querySelector('[data-group-error]').textContent = '分组已保存，可以直接在下方调整联系人归属。';
+        mb.querySelector('input').focus();
+        return true;
+      };
       mb.querySelector('form').onsubmit = e => {
         e.preventDefault();
-        if (run(editing === null ? 'create' : 'rename', editing, input.value)) { editing = null; draw(); mb.querySelector('input').focus(); }
+        saveName();
       };
       groups.forEach(g => {
         const row = ce('div');
@@ -7846,10 +7854,17 @@ function openContactGroups(onChange) {
         const select = ce('select', 'inp'); select.style.cssText = 'width:50%;min-height:40px'; select.setAttribute('aria-label', c.name + '的分组');
         groups.forEach(g => { const option = ce('option'); option.value = g.id; option.textContent = g.name; select.appendChild(option); });
         select.value = contactGroupId(c, groups);
-        select.onchange = () => { if (!run('move', c.id, select.value)) select.value = contactGroupId(c); };
+        select.onchange = () => {
+          if (!run('move', c.id, select.value)) select.value = contactGroupId(c);
+          else mb.querySelector('[data-group-error]').textContent = '联系人分组已保存，可继续调整其他联系人。';
+        };
         row.append(name, select); mb.querySelector('[data-group-contacts]').appendChild(row);
       });
-      mb.querySelector('[data-group-close]').onclick = finish;
+      mb.querySelector('[data-group-close]').onclick = () => {
+        const originalName = groups.find(g => g.id === editing)?.name || '';
+        if (input.value.trim() !== originalName) { saveName(); return; }
+        finish();
+      };
     };
     draw(); mb.querySelector('input').focus();
   });
@@ -7860,9 +7875,11 @@ pages.msglist = () => {
   p.style.background = bgNow();
   
   const tb = topBar('微聊', 'home', true);
-  const plusBtn = ce('div');
+  const plusBtn = ce('button');
+  plusBtn.type = 'button';
+  plusBtn.setAttribute('aria-label', '微聊菜单');
   plusBtn.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="${n?'#c8a8d0':'var(--rose)'}" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
-  Object.assign(plusBtn.style, { position:'absolute', right:'16px', top:'50%', transform:'translateY(-50%)', cursor:'pointer' });
+  Object.assign(plusBtn.style, { position:'absolute', right:'8px', top:'50%', transform:'translateY(-50%)', cursor:'pointer', width:'44px', height:'44px', display:'grid', placeItems:'center', padding:'0', border:'0', background:'transparent' });
   tb.style.position = 'relative';
   tb.appendChild(plusBtn);
   p.appendChild(tb);
@@ -7894,15 +7911,19 @@ pages.msglist = () => {
   searchBar.innerHTML = `<input type="text" id="_msginp" class="inp" placeholder="搜索联系人..." style="width:100%; padding:8px 16px; border-radius:16px; background:${n?'rgba(255,255,255,.1)':'#fff'}; border:1px solid ${n?'rgba(255,255,255,.1)':'rgba(232,160,180,.2)'}; outline:none">`;
   p.appendChild(searchBar);
 
-  const groupManager = ce('button', 'btn-sub');
+  const groupManager = ce('button');
   groupManager.type = 'button';
   groupManager.textContent = '管理分组';
-  groupManager.style.cssText = 'align-self:flex-end;margin:8px 16px 0;min-height:40px';
-  groupManager.onclick = () => openContactGroups(() => renderList(searchBar.querySelector('input').value.trim()));
-  p.appendChild(groupManager);
+  groupManager.style.cssText = `display:block;width:100%;padding:12px 20px;border:0;background:transparent;text-align:left;font:inherit;font-size:14px;color:${n?'#f0e0f0':'var(--ink)'};cursor:pointer`;
+  groupManager.onclick = () => {
+    popMenu.style.display = 'none';
+    plusBtn.focus();
+    openContactGroups(() => renderList(searchBar.querySelector('input').value.trim()));
+  };
+  popMenu.appendChild(groupManager);
 
   const body = ce('div');
-  Object.assign(body.style, { flex: '1', overflowY: 'auto', padding: '12px 16px' });
+  Object.assign(body.style, { flex: '1', overflowY: 'auto', padding: '4px 16px 12px' });
 
   const renderList = (filterText = '') => {
     let html = '';
@@ -7979,20 +8000,20 @@ ${msgs || '无'}
         const members = chars.filter(c => contactGroupId(c, groupState.groups) === group.id);
         if (filterText && !members.length) return '';
         const expanded = !!filterText || !groupState.collapsed.includes(group.id);
-        return `<section><button type="button" class="_contact_group btn-sub" data-group-index="${groupIndex}" aria-expanded="${expanded}" style="display:flex;align-items:center;gap:8px;width:100%;text-align:left;min-height:44px;margin:0 0 8px;overflow-wrap:anywhere"><span aria-hidden="true">${expanded ? '−' : '+'}</span><span style="flex:1;min-width:0">${escHtml(group.name)}</span><span>${members.length}</span></button>` + (expanded ? members.map(c => {
+        return `<section><button type="button" class="_contact_group" data-group-index="${groupIndex}" aria-expanded="${expanded}" style="display:flex;align-items:center;gap:8px;width:100%;text-align:left;min-height:44px;margin:0;padding:8px 0;border:0;border-radius:0;background:transparent;box-shadow:none;color:${n?'#f0e0f0':'var(--ink)'};font:inherit;font-size:14px;cursor:pointer;overflow-wrap:anywhere"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" style="flex-shrink:0;opacity:.55;transform:rotate(${expanded ? '90' : '0'}deg)" fill="currentColor"><path d="M4 2.5 8 6 4 9.5Z"/></svg><span style="min-width:0">${escHtml(group.name)}</span><span style="font-size:12px;color:${n?'#a898b8':'var(--ink-l)'};flex-shrink:0">${members.length}</span></button>` + (expanded ? members.map(c => {
         const msgs = getMsgs(c.id);
         const lastMsg = msgs[msgs.length - 1];
         const unreadCount = msgs.filter(m => m.from === 'c' && !m.read).length;
         return `
-          <div class="list-item _msgenter" data-id="${c.id}" style="cursor:pointer; padding:12px; margin-bottom:8px; border-radius:16px; background:${n?'rgba(255,255,255,.03)':'rgba(255,255,255,.5)'}; border:1px solid ${n?'rgba(255,255,255,.05)':'rgba(255,255,255,.8)'}; display:flex; align-items:center;">
+          <div class="_msgenter" data-id="${c.id}" style="cursor:pointer;padding:10px 0;margin:0;border-radius:0;background:transparent;border:0;box-shadow:none;display:flex;align-items:center;min-height:72px;">
             <div style="flex-shrink:0; position:relative">
               ${avatarEl(c, 48)}
               ${unreadCount > 0 ? `<div style="position:absolute; top:-2px; right:-2px; min-width:18px; height:18px; padding:0 4px; background:#ff4444; border-radius:9px; border:2px solid ${n?'#2a2035':'#fff'}; display:flex; align-items:center; justify-content:center; font-size:10px; color:#fff; font-weight:bold">${unreadCount}</div>` : ''}
             </div>
             <div style="flex:1; min-width:0; margin-left:12px">
-              <div style="display:flex; justify-content:space-between; align-items:center">
-                <div style="font-size:16px; color:${n?'#f0e0f0':'var(--ink)'}; font-weight:600">${escHtml(c.name)}</div>
-                <div style="font-size:11px; color:${n?'#8878a8':'var(--ink-l)'}">${lastMsg?lastMsg.time:''}</div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+                <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:16px;color:${n?'#f0e0f0':'var(--ink)'};font-weight:500">${escHtml(c.name)}</div>
+                <div style="flex-shrink:0;font-size:11px;color:${n?'#8878a8':'var(--ink-l)'}">${lastMsg?lastMsg.time:''}</div>
               </div>
               <div style="font-size:12px; color:${n?'#a898b8':'var(--ink-l)'}; margin-top:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">${lastMsg?escHtml(_chatPreview(lastMsg.text,40)):escHtml(c.status)}</div>
             </div>
