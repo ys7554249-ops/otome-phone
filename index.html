@@ -5368,6 +5368,8 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
   }
 
   s+='\n\n'+sceneTimeContext(c)
+  const _greetTxt = String((c.currentGreeting ? c.altGreetings?.[c.currentGreeting-1] : c.firstMsg || c.quote)||'').trim()
+  if(_greetTxt) s += `\n\n【开场设定】\n${_greetTxt}\n以上是当前所选开场白对应的故事起点，线上聊天、语音和视频通话均沿用此故事。外貌、发型、职业阶段、所属组织及人物关系以此开场与本故事后续明确发生的变化为准；与通用角色资料中的对应设定冲突时，优先遵循当前故事。仅当本故事后续明确发生变化时才更新这些事实，不自行套用其他故事或角色资料中的未来阶段。当前地点、动作和气氛以最近保留的对话为准；没有后续剧情时，从开场自然接续。通话仍保持双方通过设备交流的空间关系。`
   // ===== 分支：线上 vs 线下 =====
   if(contextOnly){
     const jb=(c.styleBookIds||[]).map(id=>styleBooks.find(b=>b.id===id)).filter(b=>b&&b.enabled&&b.type!=='card'&&b.position==='jailbreak'&&(_styleScope(b)==='all'||isOffline)).map(b=>_stylePromptText(b,c)).join('\n');
@@ -5375,9 +5377,6 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
   }
   if(isOffline){
     // 线下模式：小说体
-    const _greetTxt = String((c.currentGreeting ? c.altGreetings?.[c.currentGreeting-1] : c.firstMsg || c.quote)||'').trim()
-    const _initScene = _greetTxt ? `\n\n【开场设定】\n${_greetTxt}\n以上是故事起点。当前地点、动作和气氛以最近保留的对话为准；没有后续剧情时，从开场自然接续。` : ''
-    s += _initScene
 
 
     s+=`\n\n
