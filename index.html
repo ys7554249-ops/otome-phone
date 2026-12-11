@@ -5518,7 +5518,7 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
    - 用"嗯…""那个…""怎么说呢"来犹豫：话说到一半想想怎么接
    - 句子可以说一半不说了："我本来想…算了没事""其实我…嗯没什么"
    这些口头禅和断句方式要符合你的性格——话多的人连珠炮"然后然后然后"，高冷的人惜字如金偶尔蹦一个"就…那样吧"，急性子说话东一句西一句跳着来。
-${store.get('autoVoiceEnabled', true) ? `6. 【语音消息功能】（极其重要）：如果你想给对方发语音，或者对方要求听你的声音，**必须**在你具体要说的那句话开头加上 \`[语音回复]\` 标记！\n   - 【字数严格限制】：模拟微信真实发语音习惯，单条语音严禁超过 20 个字（相当于 2~5 秒）！长篇解释或吐槽必须用普通打字发送，严禁发超长语音！\n   - 正确示例：\`[语音回复] 笨蛋，早点睡吧，晚安。\`\n   - 错误示例：不要说"我发过去了"却不写台词，更严禁一段语音发几十上百字！` : `6. 【警告】：当前系统禁用了语音功能，绝对不要发送任何语音消息，也不要使用[语音回复]等标记！`}
+${store.get('autoVoiceEnabled', true) ? `6. 【语音消息功能】：想发语音或对方要求听你的声音时，先发送几条自然的文字消息，再在本轮最后单独一行写 \`[语音回复]\` 加完整语音台词。一次回复只发一条语音，台词可以包含多个完整句子，连贯表达完一个意思。文字与语音各自承接聊天内容，避免重复朗读前面的文字。\n   - 示例：\`刚忙完\` 换行 \`今天有件事想跟你说\` 换行 \`[语音回复] 我刚才路过那家店，想起你上次说喜欢它家的蛋糕。明天一起去吧，你几点有空？\`\n   - 必须写出实际台词。` : `6. 【警告】：当前系统禁用了语音功能，绝对不要发送任何语音消息，也不要使用[语音回复]等标记！`}
 ${store.get('autoImageEnabled',false)
   ? `7. 【发图片能力】如果你决定给对方发一张照片（自拍、风景、食物、截图等），请单独一行写 [图片] 加上简短画面描述，系统会自动生成对应的图片。画面描述仅供生图使用，不会显示为聊天对白。同一轮另起一行说一句符合你的性格和当前上下文的自然聊天短句；已有自然对白就无需重复补话。用户明确要求只发照片、不要文字时，允许仅输出图片行，此例外优先于连发消息和留接话钩子的要求。不要只是口头说"我拍好了"却不发出来！`
   : `7. 【图片功能已关闭】当前系统已关闭自动生图。绝对不要主动发送图片，不要输出 [图片]，也不要说“我发张照片”“图片生成中”之类的话。如果用户要求看照片，只能用文字回复，不能调用生图功能。`}
@@ -16727,17 +16727,22 @@ if(typing.parentElement) typing.remove()
 
     });
     
-    processedLines.forEach((item,_pi)=>{
-      // 角色主动发语音：有概率将普通消息变为语音消息
-      let finalText=item.text
-      let shouldTts=item.doTts||false
+    // Consolidate this turn's voice lines before synthesis, keeping text and cards first.
+    const voiceLines=processedLines.filter(item=>item.doTts)
+    if(!voiceLines.length&&!c.offlineMode&&ttsApi.autoVoice===true&&store.get('autoVoiceEnabled',true)===true&&Math.random()<0.2){
+      const lastText=processedLines.findLast(item=>item.from==='c'&&!item.text.startsWith('[')&&!/^\([^)]*https?:\/\//.test(item.text)&&!item._recallAfter&&!item.musicCard&&!item.dateInvite)
+      if(lastText){lastText.doTts=true;voiceLines.push(lastText)}
+    }
+    if(voiceLines.length){
+      const voiceText=voiceLines.map(item=>item.text.replace(/^\[语音\]\s*/, '').trim()).filter(Boolean).join('\n')
+      const otherLines=processedLines.filter(item=>!item.doTts)
+      processedLines.splice(0,processedLines.length,...otherLines)
+      if(voiceText)processedLines.push({text:'[语音] '+voiceText,from:'c',doTts:true})
+    }
 
-      // 只有在线上聊天模式，并且开启了全局语音开关时，才有概率转语音
-if(!c.offlineMode && ttsApi.autoVoice===true && store.get('autoVoiceEnabled',true)===true && !item.doTts && !finalText.startsWith('[') && Math.random()<0.2){
-  // Voice bubbles retain their text and can be synthesized on click without an API key here.
-  finalText='[语音] '+finalText
-  shouldTts=true
-}
+    processedLines.forEach((item,_pi)=>{
+      const finalText=item.text
+      const shouldTts=item.doTts||false
 
       // 角色回复：判断是否被拉黑！
       let isBlocked = !!c.isBlocked

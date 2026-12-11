@@ -6,6 +6,30 @@ const html = fs.readFileSync(require('node:path').join(__dirname, '../index.html
 const policy = html.slice(html.indexOf('function chatAutoVoiceEnabled(){'), html.indexOf('\n}', html.indexOf('function chatAutoVoiceEnabled(){')) + 2);
 const start = html.indexOf('      const ttsText=shouldTts?');
 const automatic = html.slice(start, html.indexOf('      // 【核心修复2】', start));
+test('a reply keeps text first and combines all voice lines into one final message', () => {
+  const from = html.indexOf('    // Consolidate this turn');
+  const code = html.slice(from, html.indexOf('    processedLines.forEach', from));
+  function merge(items, autoVoice = false, offlineMode = false) {
+    const ctx = { processedLines: items, c: { offlineMode }, ttsApi: { autoVoice },
+      store: { get: () => true }, Math: { random: () => 0.1 } };
+    vm.runInNewContext(code, ctx);
+    return items;
+  }
+  const items = merge([
+    { from: 'c', text: '刚忙完' },
+    { from: 'c', text: '[语音] 今天想起你。', doTts: true },
+    { from: 'c', text: '有件事想说' },
+    { from: 'c', text: '[语音] 明天一起去吧，你几点有空？', doTts: true },
+  ], true);
+  assert.deepEqual(items.map(m => m.text), ['刚忙完', '有件事想说', '[语音] 今天想起你。\n明天一起去吧，你几点有空？']);
+  assert.equal(items.filter(m => m.doTts).length, 1);
+  const random = merge(['第一句', '第二句', '最后一句', '[音乐] 歌曲'].map(text => ({ from: 'c', text })), true);
+  assert.deepEqual(random.map(m => m.text), ['第一句', '第二句', '[音乐] 歌曲', '[语音] 最后一句']);
+  for (const [enabled, offline] of [[false, false], [true, true]]) {
+    assert.equal(merge([{ from: 'c', text: '普通文字' }], enabled, offline)[0].text, '普通文字');
+  }
+  assert.equal(merge([{ from: 'c', text: '(开心:https://example.invalid/a.png)' }], true)[0].doTts, undefined);
+});
 function harness(autoPlay, globalValue) {
   const calls = [], played = [], revoked = [];
   let resolve;

@@ -55,6 +55,12 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
       await page.getByText('推进', { exact: true }).click();
       await page.waitForFunction(() => _chatRequestsInFlight.size === 0 && getMsgs().some(m => m.from === 'c'));
     }
+    await reply('刚忙完\n[语音回复] 今天路过那家店，想起你喜欢的蛋糕。\n有件事想跟你说\n[语音回复] 明天一起去吧，你几点有空？');
+    assert.deepEqual(await page.evaluate(() => getMsgs().filter(m => m.from === 'c').map(m => m.text)), [
+      '刚忙完', '有件事想跟你说', '[语音] 今天路过那家店，想起你喜欢的蛋糕。\n明天一起去吧，你几点有空？',
+    ]);
+    assert.equal(await page.locator('._voicebubble').count(), 1);
+    assert.equal(requests, 0);
     for (const offline of [false, true]) {
       for (const text of ['[语音回复] 你好', '旁白。“你好。”']) {
         await reply(text, offline);
