@@ -17121,10 +17121,10 @@ const _icHist=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user'
 const _icPov=store.get('callPov','first')
 _icHist.push({role:'user',content:callType==='语音'
   ?(_icPov==='third'
-    ?`[现在是${_icTod}${_icTime}，${c.name}主动给${_icPe}打了语音电话，${_icPe}接通了。用第三人称小说体描写${c.name}接电话时的环境、动作神态，以及开口说的第一句话。150字以内，台词用中文引号包裹。全程用"${c.name}"和"${_icPe}"称呼两人，不要出现"我""你"。]`
+    ?`[现在是${_icTod}${_icTime}，${c.name}主动给${_icPe}打了语音电话，${_icPe}接通了。用第三人称小说体描写${c.name}接电话时的环境、动作神态，以及开口说的第一句话。150字以内，台词用中文引号包裹。旁白使用第三人称，用"${c.name}"和"${_icPe}"称呼两人；引号内的台词按角色说话视角自然表达，自称"我"，称对方"你"。]`
     :`[现在是${_icTod}${_icTime}，你主动给${_icPe}打了语音电话，对方接通了。用你平时说话的语气说第一句话，简短自然，不超过30字。只输出你说的话，不要描写动作/环境/表情，不要引号，不要第三人称。]`)
   :(_icPov==='third'
-    ?`[现在是${_icTod}${_icTime}，${c.name}主动给${_icPe}打了视频电话，${_icPe}接通了。用第三人称小说体描写：${_icPe}的手机屏幕上出现了${c.name}的画面——环境、表情动作、开口说的第一句话。150字以内，台词用中文引号包裹。全程用"${c.name}"和"${_icPe}"称呼两人，不要出现"我""你"。]`
+    ?`[现在是${_icTod}${_icTime}，${c.name}主动给${_icPe}打了视频电话，${_icPe}接通了。用第三人称小说体描写：${_icPe}的手机屏幕上出现了${c.name}的画面——环境、表情动作、开口说的第一句话。150字以内，台词用中文引号包裹。旁白使用第三人称，用"${c.name}"和"${_icPe}"称呼两人；引号内的台词按角色说话视角自然表达，自称"我"，称对方"你"。]`
     :`[现在是${_icTod}${_icTime}，你主动给${_icPe}打了视频电话，对方接通了。描写此刻场景：你这边的环境、你的表情动作、你说的第一句话。150字以内，纯文字，不要状态栏/标签/格式标记。用"我"指代自己。]`)})
             if (isHungUp) return;
             historyBox.innerHTML = '';
@@ -17161,10 +17161,10 @@ callHistoryText.forEach(t=>{const _u=t.startsWith(_r2Pe+'：')||(P().name&&t.sta
 const _r2Pov=store.get('callPov','first')
 _r2Hist.push({role:'user',content:callType==='语音'
   ?(_r2Pov==='third'
-    ?`[我们正在语音通话，${_r2Pe}说了："${text}"。用第三人称小说体描写${c.name}的反应和回答，200-300字，台词用中文引号包裹。全程用"${c.name}"和"${_r2Pe}"称呼，不要出现"我""你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
+    ?`[我们正在语音通话，${_r2Pe}说了："${text}"。用第三人称小说体描写${c.name}的反应和回答，200-300字，台词用中文引号包裹。旁白使用第三人称，用"${c.name}"和"${_r2Pe}"称呼两人；引号内的台词按角色说话视角自然表达，自称"我"，称对方"你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
     :`[我们正在语音通话，我说：]${text}[用你平时说话的语气回复，简短自然，不超过50字。只输出你说的话，不要描写动作/环境/心理，不要引号，不要第三人称。]`)
   :(_r2Pov==='third'
-    ?`[我们正在视频通话，${_r2Pe}说了："${text}"。用第三人称小说体描写${c.name}的表情动作反应和回答，300-500字，台词用中文引号包裹。全程用"${c.name}"和"${_r2Pe}"称呼，不要出现"我""你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
+    ?`[我们正在视频通话，${_r2Pe}说了："${text}"。用第三人称小说体描写${c.name}的表情动作反应和回答，300-500字，台词用中文引号包裹。旁白使用第三人称，用"${c.name}"和"${_r2Pe}"称呼两人；引号内的台词按角色说话视角自然表达，自称"我"，称对方"你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
     :`[我们正在视频通话，我说：]${text}[描写你的反应和回答，包含表情动作心理台词，200-400字。纯文字，不要状态栏/标签/格式标记。用"我"指代自己。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`)})
 appendMsg('...', false);
 _r2Hist[_r2Hist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
@@ -17487,7 +17487,7 @@ const _clTime = pad(new Date().getHours())+':'+pad(new Date().getMinutes())
 const _clHist=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
 const _clPov=store.get('callPov','first')
 _clHist.push({role:'user',content:_clPov==='third'
-  ?`[现在是${_clTod}${_clTime}，${_clPe}给${c.name}打了语音电话，${c.name}接通了。用第三人称小说体描写${c.name}接电话时的环境、动作神态、开口说的第一句话。150字以内，台词用中文引号包裹。全程用"${c.name}"和"${_clPe}"称呼，不要出现"我""你"。]`
+  ?`[现在是${_clTod}${_clTime}，${_clPe}给${c.name}打了语音电话，${c.name}接通了。用第三人称小说体描写${c.name}接电话时的环境、动作神态、开口说的第一句话。150字以内，台词用中文引号包裹。旁白使用第三人称，用"${c.name}"和"${_clPe}"称呼两人；引号内的台词按角色说话视角自然表达，自称"我"，称对方"你"。]`
   :`[现在是${_clTod}${_clTime}，${_clPe}给你打了语音电话，你刚接通。用你平时说话的语气回一句，简短自然，不超过30字。只输出你说的话，不要描写动作/环境/表情，不要引号，不要第三人称。]`})
             if (isHungUp) return;
             historyBox.innerHTML = '';
@@ -17521,7 +17521,7 @@ const _vcHist=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user'
 callHistoryText.forEach(t=>{const _u=t.startsWith(_vcPe+'：')||(P().name&&t.startsWith(P().name+'：'));_vcHist.push({role:_u?'user':'assistant',content:t.replace(/^[^：]+：/,'')})})
 const _vcPov=store.get('callPov','first')
 _vcHist.push({role:'user',content:_vcPov==='third'
-  ?`[我们正在语音通话，${_vcPe}说了："${text}"。用第三人称小说体描写${c.name}的反应和回答，200-300字，台词用中文引号包裹。全程用"${c.name}"和"${_vcPe}"称呼，不要出现"我""你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
+  ?`[我们正在语音通话，${_vcPe}说了："${text}"。用第三人称小说体描写${c.name}的反应和回答，200-300字，台词用中文引号包裹。旁白使用第三人称，用"${c.name}"和"${_vcPe}"称呼两人；引号内的台词按角色说话视角自然表达，自称"我"，称对方"你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
   :`[我们正在语音通话，我说：]${text}[用你平时说话的语气回复，简短自然，不超过50字。只输出你说的话，不要描写动作/环境/心理，不要引号，不要第三人称。]`})
 appendCallMsg(c.name, '...', false);
 _vcHist[_vcHist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
@@ -17689,7 +17689,7 @@ const _vidHist1=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'use
 const _vidPov1=store.get('callPov','first')
 _vidHist1.push({role:'user',content:'台词单独成行，用中文引号包裹，旁白留在引号外。'})
 _vidHist1.push({role:'user',content:_vidPov1==='third'
-  ?`[现在是${_vcTod2}${_vcTime2}，${_vcPe2}给${c.name}打了视频电话，${c.name}接通了。用第三人称小说体描写：${_vcPe2}的屏幕上出现了${c.name}的画面——环境、表情动作、开口说的第一句话。150字以内，台词用中文引号包裹。全程用"${c.name}"和"${_vcPe2}"称呼，不要出现"我""你"。]`
+  ?`[现在是${_vcTod2}${_vcTime2}，${_vcPe2}给${c.name}打了视频电话，${c.name}接通了。用第三人称小说体描写：${_vcPe2}的屏幕上出现了${c.name}的画面——环境、表情动作、开口说的第一句话。150字以内，台词用中文引号包裹。旁白使用第三人称，用"${c.name}"和"${_vcPe2}"称呼两人；引号内的台词按角色说话视角自然表达，自称"我"，称对方"你"。]`
   :`[现在是${_vcTod2}${_vcTime2}，${_vcPe2}给你打了视频电话，你刚接通。描写此刻场景：你这边的环境、你的表情动作、你说的第一句话。150字以内，纯文字，不要状态栏/标签/格式标记。用"我"指代自己。]`})
             if (isHungUp) return;
             historyBox.innerHTML = '';
@@ -17776,7 +17776,7 @@ callHistoryText.forEach(t=>{const _u=t.startsWith(_vcPe3+'：')||(P().name&&t.st
 const _vidPov2=store.get('callPov','first')
 _vidHist2.push({role:'user',content:'台词单独成行，用中文引号包裹，旁白留在引号外。'})
 _vidHist2.push({role:'user',content:_vidPov2==='third'
-  ?`[我们正在视频通话，${_vcPe3}说了："${text}"。用第三人称小说体描写${c.name}的表情动作反应和回答，300-500字，台词用中文引号包裹。全程用"${c.name}"和"${_vcPe3}"称呼，不要出现"我""你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
+  ?`[我们正在视频通话，${_vcPe3}说了："${text}"。用第三人称小说体描写${c.name}的表情动作反应和回答，300-500字，台词用中文引号包裹。旁白使用第三人称，用"${c.name}"和"${_vcPe3}"称呼两人；引号内的台词按角色说话视角自然表达，自称"我"，称对方"你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
   :`[我们正在视频通话，我说：]${text}[描写你的反应和回答，包含表情动作心理台词，200-400字。纯文字，不要状态栏/标签/格式标记。用"我"指代自己。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`})
 appendCallMsg(c.name, '...', false);
 let _vidR2=''

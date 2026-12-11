@@ -31,3 +31,13 @@ test('incoming and outgoing call paths use strict speech extraction', () => {
     assert.ok(html.includes('genCallTTS(' + text + ')'), text);
   }
 });
+
+test('third-person call prompts preserve first-person dialogue in all eight paths', () => {
+  const prompts = html.split('\n').filter(line => line.includes('?`[') && line.includes('用第三人称小说体描写') && /通话|电话/.test(line));
+  assert.equal(prompts.length, 8);
+  for (const prompt of prompts) {
+    assert.ok(prompt.includes('旁白使用第三人称'));
+    assert.ok(prompt.includes('自称"我"，称对方"你"'));
+    assert.ok(!prompt.includes('不要出现"我""你"'));
+  }
+});
