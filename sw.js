@@ -1,4 +1,4 @@
-// Release 20261211-voice-frequency; keep user storage and notification behavior.
+// Release 20261211-photo-loading; keep user storage and notification behavior.
 self.addEventListener('install', () => { self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
 

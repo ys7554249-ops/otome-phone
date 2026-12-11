@@ -79,17 +79,51 @@ test('all inline scripts remain syntactically valid', () => {
   for (const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) new vm.Script(match[1]);
 });
 
-test('private auto-fill passes scene-aware request to mocked genImage', async () => {
-  const { ctx } = setup();
-  const start = html.indexOf('const photo=chatPhotoRequest(desc,targetCharId)');
-  const end = html.indexOf('if(!url){', start);
+test('private auto-fill delegates only current-turn photos sequentially and respects the switch', async () => {
+  const start = html.indexOf('// ===== 补图：AI回复了[图片]文字但没有实际图 =====');
+  const end = html.indexOf('// ===== 线上模式AI主动发图 =====', start);
   const block = html.slice(start, end);
-  for (const desc of ['电脑桌面', '我坐在桌前自拍', '自拍']) {
-    let captured;
-    Object.assign(ctx, { desc, targetCharId: 'c', store: { get: () => true },
-      genImage: async (prompt, opts) => { captured = { prompt, opts }; return 'mock:photo'; } });
-    await vm.runInContext(`(async()=>{for(const pm of [{}]){${block}}})()`, ctx);
-    assert.equal(captured.opts.refs.length, desc === '电脑桌面' ? 0 : 1);
+  for (const options of [{}, { enabled: false }, { offline: true }, { historyOnly: true }, { disableAfterFirst: true }]) {
+    const { ctx } = setup();
+    const history = [{ from: 'c', text: '[图片] 旧历史', time: '11:00' }];
+    const pending = [
+      { from: 'c', text: '[图片] 电脑桌面', time: '12:00' },
+      { from: 'c', text: '[图片] 自拍', time: '12:01' },
+    ];
+    const replies = options.historyOnly ? [] : [
+      pending[0],
+      { from: 'u', text: '[图片] 用户图片' },
+      { from: 'c', text: '[图片] 已完成', image: 'img_saved' },
+      { from: 'c', text: '[图片] 已失败', imageError: 'mock failure' },
+      { from: 'c', text: '普通回复' },
+      { from: 'c' },
+      pending[1],
+    ];
+    const calls = [], completed = [];
+    let enabled = options.enabled !== false;
+    Object.assign(ctx, {
+      c: { offlineMode: !!options.offline }, targetCharId: 'c',
+      newArr: [...history, ...replies], firstReplyIndex: history.length,
+      imgApi: { key: '' },
+      store: { get: (key, fallback) => key === 'autoImageEnabled' ? enabled : fallback },
+      getMsgs: () => { throw new Error('Auto-fill must not scan stored history'); },
+      genImage: () => { throw new Error('Auto-fill must delegate generation'); },
+      regenerateChatPhoto: async (message, context) => {
+        assert.equal(calls.length, completed.length, 'Wait for each photo before starting the next');
+        assert.equal(context.charId, 'c');
+        assert.deepEqual(Object.keys(context), ['charId']);
+        calls.push(message);
+        await new Promise(resolve => setImmediate(resolve));
+        completed.push(message);
+        if (options.disableAfterFirst) enabled = false;
+      },
+    });
+    await vm.runInContext(`(async()=>{${block}})()`, ctx);
+    const expected = options.enabled === false || options.offline || options.historyOnly
+      ? [] : options.disableAfterFirst ? pending.slice(0, 1) : pending;
+    assert.deepEqual(calls, expected);
+    assert.deepEqual(completed, expected);
+    assert.deepEqual(history, [{ from: 'c', text: '[图片] 旧历史', time: '11:00' }]);
   }
 });
 
@@ -218,7 +252,7 @@ test('browser private and group photos regenerate through clicks and preserve me
           }, { mode, desc, placeholder });
           const readMessages = () => page.evaluate(mode => mode === 'group'
             ? getGroupMsgs('photo-group') : getMsgs('photo-char'), mode);
-          const original = await readMessages();
+           let original = await readMessages();
           const otherMode = await page.evaluate(mode => mode === 'group'
             ? getMsgs('photo-char') : getGroupMsgs('photo-group'), mode);
           for (const outcome of ['empty', 'throw', 'success']) {
@@ -231,7 +265,7 @@ test('browser private and group photos regenerate through clicks and preserve me
             if (placeholder) {
               assert.match(await photo.innerText(), /图片生成失败/);
               await photo.getByRole('button', { name: '重新生成' }).click();
-              assert.equal(await photo.locator('button').isDisabled(), true, label);
+              assert.equal(await photo.getAttribute('aria-busy'), 'true', label);
             } else {
               await photo.locator('img').click();
               await page.locator('[data-regenerate]').click();
@@ -263,7 +297,10 @@ test('browser private and group photos regenerate through clicks and preserve me
                 displayFailures.push(label + ': ' + error.message + '\n' + await photo.innerHTML());
               });
             } else {
-              assert.deepEqual(saved, original, label + ': failure retains entire history');
+              const expected = structuredClone(original);
+              if (placeholder) expected[0].imageError = outcome === 'empty' ? '生图接口没有返回可识别的图片' : 'mock generation failure';
+              assert.deepEqual(saved, expected, label + ': failure retains history with error details');
+              original = saved;
               if (placeholder) assert.equal(await photo.locator('button').isEnabled(), true, label);
               else assert.equal(await photo.locator('img').getAttribute('data-chimg'), original[0].image, label);
             }

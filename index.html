@@ -6181,19 +6181,31 @@ async function imageResponseUrl(response){
   try{return imageResultUrl(JSON.parse(text))}catch(e){return imageResultUrl(text)}
 }
 async function genImage(prompt,opts){
-  if(!imgApi.key)return null
   opts=opts||{}
+  const controller=new AbortController()
+  const timeoutError=new Error('生图超时（超过3分钟），请重试')
+  let timedOut=false
+  let timer
+  const timeout=new Promise((resolve,reject)=>{
+    timer=setTimeout(()=>{
+      timedOut=true
+      reject(timeoutError)
+      controller.abort()
+    },180000)
+  })
+  const run=async()=>{
+  if(!imgApi.key)throw new Error('请先配置生图 API Key')
   const wanted=refListOf(opts)
   const refs=[]
   for(const rid of wanted){
     try{
       const rp=await _refToPayload(rid)
+      if(timedOut)throw timeoutError
       if(!rp)throw new Error('参考图不可用')
       refs.push(rp)
     }catch(e){
       console.log('读取参考图失败:',e)
-      alert('读取参考图失败，请检查参考图后重试')
-      return null
+      throw new Error('读取参考图失败，请检查参考图后重试')
     }
   }
   const ref=refs[0]||null
@@ -6248,6 +6260,7 @@ async function genImage(prompt,opts){
       }
 
       const r=await fetch(base+'/ai/generate-image',{
+        signal:controller.signal,
         method:'POST',
         headers:{
           'Content-Type':'application/json',
@@ -6260,8 +6273,7 @@ async function genImage(prompt,opts){
       if(!r.ok){
         const errText=await r.text().catch(()=>'')
         console.log('NAI生图失败:',r.status,errText)
-        alert('NovelAI生图失败: '+r.status+'\n'+errText.slice(0,300))
-        return null
+        throw new Error('NovelAI生图失败: '+r.status+'\n'+errText.slice(0,300))
       }
 
       const blob=await r.blob()
@@ -6286,11 +6298,6 @@ async function genImage(prompt,opts){
             }
           }
         })
-        if(!imgFile){
-          zip.forEach((path,entry)=>{
-            if(!entry.dir && !imgFile) imgFile=entry
-          })
-        }
         if(imgFile){
           const imgBlob=await imgFile.async('blob')
           return URL.createObjectURL(imgBlob)
@@ -6315,8 +6322,7 @@ async function genImage(prompt,opts){
 
       if(blob.type&&blob.type.startsWith('image/'))return URL.createObjectURL(blob)
       console.log('NAI返回类型:',blob.type,'大小:',blob.size)
-      alert('NovelAI返回数据无法解析为图片\n类型:'+blob.type+' 大小:'+blob.size+'字节')
-      return null
+      throw new Error('NovelAI返回数据无法解析为图片\n类型:'+blob.type+' 大小:'+blob.size+'字节')
 
     } else {
       // ===== OpenAI 兼容生图 =====
@@ -6337,6 +6343,7 @@ if(ref){
       fd.append('image',ref.blob,'ref.'+(ref.mime.indexOf('png')>=0?'png':'jpg'))
     }
     const er=await fetch(base+'/images/edits',{
+      signal:controller.signal,
       method:'POST',
       headers:{'Authorization':'Bearer '+imgApi.key},
       body:fd
@@ -6344,17 +6351,14 @@ if(ref){
     if(!er.ok){
       const errText=await er.text().catch(()=>'')
       console.log('参考图生图(edits)失败:',er.status,errText.slice(0,300))
-      alert('参考图生图失败: '+er.status+'\n'+errText.slice(0,300))
-      return null
+      throw new Error('参考图生图失败: '+er.status+'\n'+errText.slice(0,300))
     }
     const eurl=await imageResponseUrl(er)
     if(eurl)return eurl
-    alert('参考图生图接口没有返回可识别的图片')
-    return null
+    throw new Error('参考图生图接口没有返回可识别的图片')
   }catch(e){
     console.log('参考图生图异常:',e)
-    alert('参考图生图异常: '+e.message)
-    return null
+    throw new Error('参考图生图异常: '+(e?.message||String(e)))
   }
 }
 
@@ -6368,6 +6372,7 @@ const bodyObj={
 if(!isGptImage) bodyObj.response_format = 'b64_json'
 
       const r=await fetch(base+'/images/generations',{
+        signal:controller.signal,
         method:'POST',
         headers:{
           'Content-Type':'application/json',
@@ -6379,22 +6384,40 @@ if(!isGptImage) bodyObj.response_format = 'b64_json'
       if(!r.ok){
         const errText=await r.text().catch(()=>'')
         console.log('OpenAI生图失败:',r.status,errText)
-        alert('生图失败: '+r.status+'\n'+errText.slice(0,300))
-        return null
+        throw new Error('生图失败: '+r.status+'\n'+errText.slice(0,300))
       }
 
       const url=await imageResponseUrl(r)
       if(!url){
         const _em='生图接口没有返回可识别的图片'
-        console.error('[genImage]',_em); alert(_em); return null
+        throw new Error(_em)
       }
       return url
     }
 
   }catch(e){
     console.log('生图异常:',e)
-    alert('生图异常: '+e.message)
+    throw new Error('生图异常: '+(e?.message||String(e)))
+  }
+  }
+  try{
+    const result=run().then(url=>{
+      if(timedOut){
+        if(typeof url==='string'&&url.startsWith('blob:')){
+          try{URL.revokeObjectURL(url)}catch(e){}
+        }
+        throw timeoutError
+      }
+      return url
+    })
+    return await Promise.race([result,timeout])
+  }catch(e){
+    const error=timedOut?timeoutError:new Error(e?.message||String(e)||'生图失败，请重试')
+    if(opts.throwOnError===true)throw error
+    alert(error.message)
     return null
+  }finally{
+    clearTimeout(timer)
   }
 }
 
@@ -6749,19 +6772,19 @@ function chatPhotoRequest(desc,charId,structured={}){
 
 const chatPhotoRetries=new Set()
 async function regenerateChatPhoto(message,context){
-  if(!imgApi.key){showToast('请先配置生图接口');return}
-  const key=JSON.stringify([context,message])
+  const key=JSON.stringify([context,message.text,message.time,message.ts])
   if(chatPhotoRetries.has(key))return
   const read=()=>context.groupId?getGroupMsgs(context.groupId):getMsgs(context.charId)
   const write=arr=>context.groupId?saveGroupMsgs(context.groupId,arr):saveMsgs(context.charId,arr)
   const original=JSON.stringify(message)
   if(!read().some(m=>JSON.stringify(m)===original)){showToast('原消息已变更，请重新打开图片');return}
   chatPhotoRetries.add(key)
-  showToast('正在重新生成图片')
+  const refresh=()=>{if(context.groupId?store.get('activeGroupId')===context.groupId&&document.getElementById('_gcmsgs'):activeCharId===context.charId&&document.getElementById('_msglist'))render(context.groupId?'groupchat':'chat')}
+  refresh()
   try{
     const photo=chatPhotoRequest(message.text,context.charId)
-    const url=await genImage(photo.prompt,photo.opts)
-    if(!url){showToast('图片生成失败，可重试；原图已保留');return}
+    const url=await genImage(photo.prompt,{...photo.opts,throwOnError:true})
+    if(!url)throw new Error('生图接口没有返回可识别的图片')
     const image=await saveImage(url)
     if(!image)throw new Error('图片保存失败')
     const arr=read(),idx=arr.findIndex(m=>JSON.stringify(m)===original)
@@ -6769,19 +6792,31 @@ async function regenerateChatPhoto(message,context){
     arr[idx].image=image
     delete arr[idx].imageError
     write(arr)
+    const imgs=store.get('generatedImages',[])
+    imgs.unshift({id:uid(),url:image,prompt:photo.prompt,time:new Date().toLocaleString(),scene:message.text.replace(/^\[图片\]\s*/,''),charId:context.charId,charName:(charList.find(c=>c.id===context.charId)||{}).name||''})
+    store.set('generatedImages',imgs)
     if(context.groupId?store.get('activeGroupId')===context.groupId&&document.getElementById('_gcmsgs'):activeCharId===context.charId&&document.getElementById('_msglist'))render(context.groupId?'groupchat':'chat')
     showToast('图片已重新生成')
-  }catch(e){showToast(e.message||'图片生成失败，可重试')}
-  finally{chatPhotoRetries.delete(key)}
+  }catch(e){
+    const arr=read(),idx=arr.findIndex(m=>JSON.stringify(m)===original)
+    const reason=String(e.message||'图片生成失败，请重试').slice(0,300)
+    if(idx>=0&&!arr[idx].image){arr[idx].imageError=reason;write(arr)}
+    showToast(reason)
+  }
+  finally{chatPhotoRetries.delete(key);refresh()}
 }
 
 function chatPhotoHtml(message,radius='12px',context){
   const desc=(message.text||'').replace(/^\[图片\]\s*/,'').trim()
   const retry=context&&message.from!=='u'
+  const pending=context&&chatPhotoRetries.has(JSON.stringify([context,message.text,message.time,message.ts]))
+  if(pending){
+    return `<div class="_chat-photo" role="status" aria-label="图片生成中" aria-busy="true" style="border-radius:${radius};width:220px;height:160px;display:grid;place-items:center;background:rgba(232,160,180,.08)"><svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="12" fill="none" stroke="currentColor" stroke-opacity=".15" stroke-width="2"/><path d="M15 3a12 12 0 0 1 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><animateTransform attributeName="transform" type="rotate" from="0 15 15" to="360 15 15" dur=".9s" repeatCount="indefinite"/></path></svg></div>`
+  }
   if(!message.image){
     const retryId='_photoretry_'+uid()
     if(retry)setTimeout(()=>{const button=document.getElementById(retryId);if(button)button.onclick=async()=>{button.disabled=true;try{await regenerateChatPhoto(message,context)}finally{button.disabled=false}}},0)
-    return `<div class="_chat-photo" style="border-radius:${radius};padding:24px;max-width:240px" role="status">${message.imageError?'图片生成失败':'图片尚未生成'}${retry?`<button class="btn-sub" id="${retryId}">重新生成</button>`:''}</div>`
+    return `<div class="_chat-photo" style="border-radius:${radius};padding:24px;max-width:240px" role="status">${message.imageError?'图片生成失败':'图片尚未生成'}${typeof message.imageError==='string'?`<div style="font-size:12px;margin:8px 0;overflow-wrap:anywhere">${escHtml(message.imageError)}</div>`:''}${retry?`<button class="btn-sub" id="${retryId}">重新生成</button>`:''}</div>`
   }
   const id='_chatphoto_'+uid(),src=message.image
   setTimeout(async()=>{
@@ -16534,6 +16569,10 @@ if(typing.parentElement) typing.remove()
     let _diMade=false
     lines.forEach((line, idx)=>{
       if(!line) return;
+      if(!c.offlineMode){
+        line=line.replace(/^\[图片\s*[:：]\s*([^\]]*)\]\s*$/, '[图片] $1')
+        if(line.startsWith('[图片]')&&!store.get('autoImageEnabled',false))return
+      }
       // 🌟 AI 主动换头像指令：[换头像]
       if (typeof line === 'string' && (line.includes('[换头像]') || line.includes('[更换头像]'))) {
         if (c.avatarPool && c.avatarPool.length > 0) {
@@ -16913,73 +16952,11 @@ if(document.getElementById('_msglist') && activeCharId === targetCharId){
 
 
         // ===== 补图：AI回复了[图片]文字但没有实际图 =====
- if(imgApi.key && !c.offlineMode && store.get('autoImageEnabled',false)
-){
-  const checkArr=getMsgs(targetCharId)
-   const pendingPics=checkArr.filter(m=>m.from==='c'&&m.text&&m.text.startsWith('[图片]')&&!m.image&&!m.imageError)
-  if(pendingPics.length){
-    ;(async()=>{
-      for(const pm of pendingPics){
-        try{
-          const desc=pm.text.replace(/\[图片\]\s*/g,'').trim()||'自拍'
-
-const photo=chatPhotoRequest(desc,targetCharId)
-const prompt=photo.prompt
-if(!store.get('autoImageEnabled',false)){
-  const arr5=getMsgs(targetCharId)
-  const fi=arr5.findIndex(m=>m.from==='c'&&m.text===pm.text&&m.time===pm.time&&!m.image)
-  if(fi>=0){
-    arr5.splice(fi,1)
-    saveMsgs(targetCharId,arr5)
-  }
-  continue
-}
-
-const url=await genImage(prompt,photo.opts)
-
-if(!url){
-  const arr5=getMsgs(targetCharId)
-  const fi=arr5.findIndex(m=>m.from==='c'&&m.text===pm.text&&m.time===pm.time&&!m.image)
-  if(fi>=0){arr5[fi].imageError=true;saveMsgs(targetCharId,arr5)}
-  window._chatForceBottom = false;
-  if(document.getElementById('_msglist')&&activeCharId===targetCharId) render('chat')
-  continue
-}
-if(url){
-            const savedImgId=await saveImage(url)
-            const finalImg=savedImgId||url
-
-            const arr4=getMsgs(targetCharId)
-            for(let i=arr4.length-1;i>=0;i--){
-              if(arr4[i].from==='c'&&arr4[i].text===pm.text&&arr4[i].time===pm.time&&!arr4[i].image){
-                arr4[i].image=finalImg
-                break
-              }
-            }
-            saveMsgs(targetCharId, arr4)
-
-            const imgs=store.get('generatedImages',[])
-            imgs.unshift({
-              id:uid(),
-              url:finalImg,
-              prompt,
-              time:new Date().toLocaleString(),
-              scene:desc,
-              charId:targetCharId,
-              charName:c.name
-            })
-            store.set('generatedImages',imgs)
-
-            window._chatForceBottom = true;
-            if(document.getElementById('_msglist') && activeCharId === targetCharId) render('chat')
-          }else{
-            console.log('私聊补图失败：genImage返回空')
-          }
-        }catch(e){
-          console.log('私聊补图失败:',e)
-        }
-      }
-    })()
+if(!c.offlineMode && store.get('autoImageEnabled',false)){
+  const pendingPics=newArr.slice(firstReplyIndex).filter(m=>m.from==='c'&&m.text&&m.text.startsWith('[图片]')&&!m.image&&!m.imageError)
+  for(const pm of pendingPics){
+    if(!store.get('autoImageEnabled',false))break
+    await regenerateChatPhoto(pm,{charId:targetCharId})
   }
 }
 

@@ -17,7 +17,7 @@ const source = extract('function imageResultUrl(', 'async function downloadImage
 function setup({ model = 'portrait-model-alias', load, respond, config = {} } = {}) {
   const calls = [], alerts = [], loaded = [], blobs = [];
   const ctx = vm.createContext({
-    Blob, FormData,
+    Blob, FormData, AbortController, setTimeout, clearTimeout,
     URL: { createObjectURL: blob => { blobs.push(blob); return 'blob:test-image'; } },
     console: { log() {}, error() {} },
     imgApi: { provider: 'openai', key: 'test-only-placeholder', baseUrl: 'https://images.invalid/v1/', model, size: '1024x1024', ...config },
