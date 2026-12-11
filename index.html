@@ -7209,6 +7209,59 @@ function showNiceConfirm(text, onOk, onCancel){
   }
 })()
 
+function createCallRequest(mb,sendBtn){
+  const controls=ce('div')
+  controls.style.cssText='position:relative;z-index:3;display:flex;flex-wrap:wrap;gap:8px;padding:8px;flex-shrink:0;background:rgba(255,255,255,.9);color:#333'
+  controls.innerHTML='<button type="button" data-call-model>切换模型</button><button type="button" data-call-retry disabled>重试</button><button type="button" data-call-cancel disabled>取消等待</button><span data-call-state role="status" style="font-size:12px"></span>'
+  const host=mb.querySelector('#_vcscreen')||mb.firstElementChild
+  host.prepend(controls)
+  const retry=controls.querySelector('[data-call-retry]'),cancel=controls.querySelector('[data-call-cancel]'),state=controls.querySelector('[data-call-state]')
+  let closed=false,pending=null,attempt=null
+  const stop=()=>{
+    if(attempt){const old=attempt;attempt=null;clearTimeout(old.timer);old.controller.abort()}
+  }
+  const run=async()=>{
+    if(closed||!pending)return
+    stop()
+    const job=pending, current={controller:new AbortController(),timer:null}
+    attempt=current
+    retry.disabled=true;cancel.disabled=false;state.textContent='等待模型回复...'
+    const fail=message=>{
+      if(attempt!==current)return
+      stop();retry.disabled=false;cancel.disabled=true;state.textContent=message+'，可切换模型后重试'
+    }
+    current.timer=setTimeout(()=>fail('请求超时（90秒）'),90000)
+    try{
+      const result=await callLLM({...job.options,messages:JSON.parse(JSON.stringify(job.options.messages)),signal:current.controller.signal,timeout:90000,onChunk:text=>{
+        if(attempt===current&&!closed)job.options.onChunk?.(text)
+      }})
+      if(attempt!==current||closed)return
+      if(!result?.ok||!String(result.text||'').trim()){
+        fail(String(result?.err||'API 没有返回内容').slice(0,300));return
+      }
+      job.options.onChunk?.(result.text)
+      stop();pending=null;retry.disabled=true;cancel.disabled=true;state.textContent=''
+      sendBtn.style.opacity='1';sendBtn.style.pointerEvents='auto';sendBtn.textContent='发送'
+      job.resolve(result)
+    }catch(error){fail(String(error?.message||error).slice(0,300))}
+  }
+  cancel.onclick=()=>{stop();retry.disabled=!pending;cancel.disabled=true;state.textContent='已取消等待，可切换模型后重试'}
+  retry.onclick=run
+  controls.querySelector('[data-call-model]').onclick=()=>{
+    if(attempt)cancel.onclick()
+    window._openModelSelector()
+  }
+  return {
+    get busy(){return !!pending},
+    request(options){
+      if(closed)return Promise.resolve({ok:false,text:''})
+      if(pending)return Promise.resolve({ok:false,text:'',err:'通话正在等待回复'})
+      sendBtn.style.opacity='.5';sendBtn.style.pointerEvents='none'
+      return new Promise(resolve=>{pending={options,resolve};run()})
+    },
+    close(){closed=true;stop();if(pending){pending.resolve({ok:false,text:''});pending=null}}
+  }
+}
 function showModal(title,buildFn){
   const mask=ce('div','modal-mask'),box=ce('div','modal-box'),n=isN()
   if(n){
@@ -7431,8 +7484,12 @@ let _homeScreen=0 // 记住主页当前在哪屏，render时恢复
   let _fabDragged=false
   fab.onclick=()=>{
     if(_fabDragged){_fabDragged=false;return}
+    window._openModelSelector()
+  }
+  window._openModelSelector=()=>{
     const curApi=apiList.find(x=>x.id===activeApiId)
     showModal('快速切换模型',(mb,close)=>{
+      mb.closest('.modal-mask').style.zIndex='10001'
       const n2=isN()
       if(!apiList.length){
         mb.innerHTML='<div style="text-align:center;padding:20px;color:var(--ink-l);font-size:12px">还没有配置任何API</div><div class="btn-sub" id="_fabgo" style="margin-top:10px">去设置</div>'
@@ -17025,21 +17082,14 @@ if(Math.random()<0.05&&!c.offlineMode){
       setTimeout(()=>{
         const callType=Math.random()>0.5?'语音':'视频'
         showModal(`${c.name}打来${callType}电话`,(mb2,close2)=>{
+          const callCharId=c.id;
+          let callRequest=null;
           let isHungUp = false;
           let seconds = 0;
           let timer = null;
           let callHistoryText = []; // 用来存这通电话的所有小说体文字
-          _setPageTeardown(() => { isHungUp = true; try{if(timer)clearInterval(timer)}catch(e){} });
-          setTimeout(()=>{
-            try{
-              const _m=mb2.closest('.modal-mask')
-              if(_m&&!_m.dataset._callGuard){
-                _m.dataset._callGuard='1'
-                const _prev=_m.onclick
-                _m.onclick=e=>{ if(e.target===_m){ isHungUp=true; try{if(timer)clearInterval(timer)}catch(_){} } if(_prev)_prev(e) }
-              }
-            }catch(e){}
-          },0)
+          _setPageTeardown(() => { isHungUp = true; callRequest?.close(); try{if(timer)clearInterval(timer)}catch(e){} });
+          mb2.closest('.modal-mask').onclick=()=>{};
 
           mb2.innerHTML=`
             <div style="text-align:center;padding:30px 0">
@@ -17053,9 +17103,11 @@ if(Math.random()<0.05&&!c.offlineMode){
             </div>
           `
           mb2.querySelector('#_inreject').onclick=()=>{
-            const arr2=getMsgs(),ts2=ftime(now())
+            if(isHungUp)return;
+            isHungUp=true;
+            const arr2=getMsgs(callCharId),ts2=ftime(now())
             arr2.push({from:'c',text:`[${callType}通话]\n对方已挂断`,time:ts2})
-            saveMsgs(activeCharId,arr2);close2();render('chat')
+            saveMsgs(callCharId,arr2);close2();render('chat')
           }
           
           mb2.querySelector('#_inaccept').onclick=async()=>{
@@ -17080,6 +17132,17 @@ if(Math.random()<0.05&&!c.offlineMode){
             const inp = mb2.querySelector('#_incallinp');
             const sendBtn = mb2.querySelector('#_incallsend');
             const timeEl = mb2.querySelector('#_incalltime');
+            callRequest=createCallRequest(mb2,sendBtn);
+            mb2.querySelector('#_incallhang').onclick=()=>{
+              if(isHungUp)return;
+              isHungUp=true;callRequest.close();clearInterval(timer);
+              const duration=pad(Math.floor(seconds/60))+':'+pad(seconds%60);
+              const arr2=getMsgs(callCharId),ts2=ftime(now());
+              arr2.push({from:'u',text:`[${callType}通话] 时长 ${duration}`,time:ts2,replied:true});
+              saveMsgs(callCharId,arr2);
+              if(callHistoryText.length)addMemoryEvent(callCharId,`（${callType}通话 ${duration}）${callHistoryText.join(' / ')}`,callType==='语音'?'voicecall':'videocall');
+              close2();render('chat');
+            };
 
             // 🎙️ 智能台词提取发音引擎
             const playCallAudio = async (text) => {
@@ -17102,7 +17165,7 @@ if(Math.random()<0.05&&!c.offlineMode){
    callHistoryText.push(`${P().name||'你'}：${text}`);
 } else {
      d.innerHTML = escHtml(text);
-     callHistoryText.push(text);
+      if(text!=='...')callHistoryText.push(text);
   }
   historyBox.appendChild(d); historyBox.scrollTop = historyBox.scrollHeight;
 };
@@ -17117,7 +17180,7 @@ if(Math.random()<0.05&&!c.offlineMode){
             const _icPe = P().name||'对方'
 const _icTod = new Date().getHours()<6?'凌晨':new Date().getHours()<9?'早上':new Date().getHours()<12?'上午':new Date().getHours()<14?'中午':new Date().getHours()<18?'下午':new Date().getHours()<21?'晚上':'深夜'
 const _icTime = pad(new Date().getHours())+':'+pad(new Date().getMinutes())
-const _icHist=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
+const _icHist=getMsgs(callCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
 const _icPov=store.get('callPov','first')
 _icHist.push({role:'user',content:callType==='语音'
   ?(_icPov==='third'
@@ -17131,7 +17194,7 @@ _icHist.push({role:'user',content:callType==='语音'
             appendMsg('...', false);
             _icHist[_icHist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
             let _icR=''
-            await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_icHist,
+            await callRequest.request({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_icHist,
  maxTokens:callType==='语音'?200:500, stream:true, onChunk:(t)=>{
               if(isHungUp)return;_icR=t;
 const _el=historyBox.lastElementChild;if(_el)_el.textContent=`${c.name}：${_icR}`;historyBox.scrollTop=historyBox.scrollHeight
@@ -17149,14 +17212,14 @@ const _el=historyBox.lastElementChild;if(_el)_el.textContent=`${c.name}：${_icR
             // 用户输入并发送
             sendBtn.onclick = async () => {
               const text = inp.value.trim();
-              if(!text || isHungUp) return;
+              if(!text || isHungUp || callRequest.busy) return;
               inp.value = ''; 
               appendMsg(text, true);
               
               sendBtn.style.opacity = '.5'; sendBtn.style.pointerEvents = 'none'; sendBtn.textContent = '...';
               
               const _r2Pe = P().name||'对方'
-const _r2Hist=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
+const _r2Hist=getMsgs(callCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
 callHistoryText.forEach(t=>{const _u=t.startsWith(_r2Pe+'：')||(P().name&&t.startsWith(P().name+'：'));_r2Hist.push({role:_u?'user':'assistant',content:t.replace(/^[^：]+：/,'')})})
 const _r2Pov=store.get('callPov','first')
 _r2Hist.push({role:'user',content:callType==='语音'
@@ -17169,7 +17232,7 @@ _r2Hist.push({role:'user',content:callType==='语音'
 appendMsg('...', false);
 _r2Hist[_r2Hist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
 let _r2Txt=''
-await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_r2Hist,
+await callRequest.request({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_r2Hist,
  maxTokens:callType==='语音'?300:800, stream:true, onChunk:(t)=>{
   if(isHungUp)return;_r2Txt=t;
 const _el=historyBox.lastElementChild;if(_el)_el.textContent=`${c.name}：${_r2Txt}`;historyBox.scrollTop=historyBox.scrollHeight
@@ -17187,23 +17250,6 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
               playCallAudio(_r2Txt);
             };
 
-            // 挂断电话，记录保存分离！
-            mb2.querySelector('#_incallhang').onclick=()=>{
-              isHungUp = true; clearInterval(timer);
-              const duration = pad(Math.floor(seconds/60)) + ':' + pad(seconds%60);
-              const arr2=getMsgs(),ts2=ftime(now());
-              
-              // 1. 聊天界面只留一条极简的干净气泡，不再刷屏！
-              arr2.push({from:'u', text:`[${callType}通话] 时长 ${duration}`, time:ts2, replied:true});
-              saveMsgs(activeCharId,arr2);
-              
-              // 2. 长篇绝美描写和所有对话，全都打包塞进首页的“图文记忆库”中！
-              if(callHistoryText.length > 0){
-                addMemoryEvent(activeCharId, `（${callType}通话 ${duration}）${callHistoryText.join(' / ')}`, callType==='语音'?'voicecall':'videocall');
-              }
-              
-              close2();render('chat');
-            }
           }
         })
       },2000)
@@ -17409,21 +17455,14 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
 
                   case 'voicecall':
   showModal('语音通话',(mb,close)=>{
+    const callCharId=c.id;
+    let callRequest=null;
     const callType='语音';
     let isHungUp = false;
     let callStartTime = Date.now();
     let callHistoryText = []; // 用来存记忆，不污染主聊天流
-    _setPageTeardown(() => { isHungUp = true; try{if(timer)clearInterval(timer)}catch(e){} });
-    setTimeout(()=>{
-      try{
-        const _m=mb.closest('.modal-mask')
-        if(_m&&!_m.dataset._callGuard){
-          _m.dataset._callGuard='1'
-          const _prev=_m.onclick
-          _m.onclick=e=>{ if(e.target===_m){ isHungUp=true; try{if(timer)clearInterval(timer)}catch(_){} } if(_prev)_prev(e) }
-        }
-      }catch(e){}
-    },0)
+    _setPageTeardown(() => { isHungUp = true; callRequest?.close(); try{if(timer)clearInterval(timer)}catch(e){} });
+    mb.closest('.modal-mask').onclick=()=>{};
                     mb.innerHTML=`
             <div style="text-align:center;padding:20px 0;display:flex;flex-direction:column;height:65vh">
               <div>${avatarEl(c.avatar,80)}</div>
@@ -17452,6 +17491,7 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
           const inp = mb.querySelector('#_callinp');
           const sendBtn = mb.querySelector('#_callsend');
           const status = mb.querySelector('#_callstatus');
+          callRequest=createCallRequest(mb,sendBtn);
 
           const appendCallMsg = (name, text, isMe, isSystem = false) => {
     const d = ce('div');
@@ -17463,7 +17503,7 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
     d.style.color = isMe ? '#a8c8ff' : '#fff';
     const _dispName2 = isMe ? (P().name||'你') : name;
     d.innerHTML = `<b style="font-size:11px;opacity:0.8">${_dispName2}：</b><br>${escHtml(text)}`;
-    callHistoryText.push(`${_dispName2}：${text}`);
+    if(text!=='...')callHistoryText.push(`${_dispName2}：${text}`);
 }
     historyBox.appendChild(d); historyBox.scrollTop = historyBox.scrollHeight;
 };
@@ -17484,7 +17524,7 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
             const _clPe = P().name||'对方'
 const _clTod = new Date().getHours()<6?'凌晨':new Date().getHours()<9?'早上':new Date().getHours()<12?'上午':new Date().getHours()<14?'中午':new Date().getHours()<18?'下午':new Date().getHours()<21?'晚上':'深夜'
 const _clTime = pad(new Date().getHours())+':'+pad(new Date().getMinutes())
-const _clHist=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
+const _clHist=getMsgs(callCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
 const _clPov=store.get('callPov','first')
 _clHist.push({role:'user',content:_clPov==='third'
   ?`[现在是${_clTod}${_clTime}，${_clPe}给${c.name}打了语音电话，${c.name}接通了。用第三人称小说体描写${c.name}接电话时的环境、动作神态、开口说的第一句话。150字以内，台词用中文引号包裹。旁白使用第三人称，用"${c.name}"和"${_clPe}"称呼两人；引号内的台词按角色说话视角自然表达，自称"我"，称对方"你"。]`
@@ -17494,7 +17534,7 @@ _clHist.push({role:'user',content:_clPov==='third'
             appendCallMsg(c.name, '...', false);
             _clHist[_clHist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
             let _clR=''
-            await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_clHist,
+            await callRequest.request({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_clHist,
  maxTokens:200, stream:true, onChunk:(t)=>{
               if(isHungUp)return;_clR=t;
 const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span');if(sp)sp.textContent=_clR;else _el.lastChild.textContent=_clR}; historyBox.scrollTop=historyBox.scrollHeight
@@ -17506,18 +17546,18 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
               alert('通话接通失败\n\n'+_e)
               return
             }
-            callHistoryText[callHistoryText.length-1]=`${c.name}：${_clR}`
+            callHistoryText.push(`${c.name}：${_clR}`)
             if(ttsApi.key){ const url = await genCallTTS(_clR,c); if(url && !isHungUp) playTtsUrl(url); }
           }, 1500);
 
           sendBtn.onclick = async () => {
               const text = inp.value.trim();
-              if(!text || isHungUp) return;
+              if(!text || isHungUp || callRequest.busy) return;
               inp.value = ''; appendCallMsg('我', text, true);
               
               sendBtn.style.opacity = '.5'; sendBtn.style.pointerEvents = 'none'; sendBtn.textContent = '...';
               const _vcPe = P().name||'对方'
-const _vcHist=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
+const _vcHist=getMsgs(callCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
 callHistoryText.forEach(t=>{const _u=t.startsWith(_vcPe+'：')||(P().name&&t.startsWith(P().name+'：'));_vcHist.push({role:_u?'user':'assistant',content:t.replace(/^[^：]+：/,'')})})
 const _vcPov=store.get('callPov','first')
 _vcHist.push({role:'user',content:_vcPov==='third'
@@ -17526,7 +17566,7 @@ _vcHist.push({role:'user',content:_vcPov==='third'
 appendCallMsg(c.name, '...', false);
 _vcHist[_vcHist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
 let _vcR2=''
-await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_vcHist,
+await callRequest.request({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_vcHist,
  maxTokens:300, stream:true, onChunk:(t)=>{
   if(isHungUp)return;_vcR2=t;
 const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span');if(sp)sp.textContent=_vcR2;else _el.lastChild.textContent=_vcR2};historyBox.scrollTop=historyBox.scrollHeight
@@ -17539,23 +17579,25 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
                 alert('通话回复失败\n\n'+_e)
                 return
               }
-callHistoryText[callHistoryText.length-1]=`${c.name}：${_vcR2}`
+callHistoryText.push(`${c.name}：${_vcR2}`)
               sendBtn.style.opacity = '1'; sendBtn.style.pointerEvents = 'auto'; sendBtn.textContent = '发送';
               if(ttsApi.key){ const url = await genCallTTS(_vcR2,c);
  if(url && !isHungUp) playTtsUrl(url); }
           };
 
                     mb.querySelector('#_callhangup').onclick = () => {
+            if(isHungUp)return;
+            callRequest.close();
             isHungUp = true; clearInterval(timer);
             const duration = pad(Math.floor(seconds/60)) + ':' + pad(seconds%60);
             
             // 去掉换行，让它变成干净的单行文本气泡
-            const timeStr = ftime(now()), arr = getMsgs();
+            const timeStr = ftime(now()), arr = getMsgs(callCharId);
             arr.push({from:'c', text:`[${callType}通话] 时长 ${duration}`, time:timeStr, replied:true});
-            saveMsgs(activeCharId, arr);
+            saveMsgs(callCharId, arr);
             
                         if (callHistoryText.length > 0) {
-               addMemoryEvent(activeCharId, `（语音通话 ${duration}）${callHistoryText.join(' / ')}`, 'voicecall');
+               addMemoryEvent(callCharId, `（语音通话 ${duration}）${callHistoryText.join(' / ')}`, 'voicecall');
             }
 
             close(); render('chat');
@@ -17566,6 +17608,8 @@ callHistoryText[callHistoryText.length-1]=`${c.name}：${_vcR2}`
 
       case 'videocall':
   showModal('视频通话',(mb,close)=>{
+    const callCharId=c.id;
+    let callRequest=null;
     // 全屏沉浸式 —— mb是#_mbody，mb.parentElement才是.modal-box
     const _box=mb.parentElement,_mask=_box.parentElement
     _mask.classList.add('_vc-fs')
@@ -17578,17 +17622,8 @@ callHistoryText[callHistoryText.length-1]=`${c.name}：${_vcR2}`
     let seconds = 0, timer = null;
     let callHistoryText = [];
     // 离开页面/收起弹窗：停表、去掉全屏样式，否则之后的弹窗会一直是黑底全屏
-    _setPageTeardown(() => { isHungUp = true; try{if(timer)clearInterval(timer)}catch(e){} try{if(_fss&&_fss.parentNode)_fss.parentNode.removeChild(_fss)}catch(e){} });
-    setTimeout(()=>{
-      try{
-        const _m=mb.closest('.modal-mask')
-        if(_m&&!_m.dataset._callGuard){
-          _m.dataset._callGuard='1'
-          const _prev=_m.onclick
-          _m.onclick=e=>{ if(e.target===_m){ isHungUp=true; try{if(timer)clearInterval(timer)}catch(_){} } if(_prev)_prev(e) }
-        }
-      }catch(e){}
-    },0)
+    _setPageTeardown(() => { isHungUp = true; callRequest?.close(); try{if(timer)clearInterval(timer)}catch(e){} try{if(_fss&&_fss.parentNode)_fss.parentNode.removeChild(_fss)}catch(e){} });
+    mb.closest('.modal-mask').onclick=()=>{};
 
           // 沉浸式 UI：背景铺满，带呼吸动画
                     mb.innerHTML=`
@@ -17638,6 +17673,7 @@ callHistoryText[callHistoryText.length-1]=`${c.name}：${_vcR2}`
           const camBtn = mb.querySelector('#_vccamBtn');
           const fileInp = mb.querySelector('#_vccamera');
           const status = mb.querySelector('#_vcstatus');
+          callRequest=createCallRequest(mb,sendBtn);
 
           const appendCallMsg = (name, text, isMe, isSystem = false) => {
               const d = ce('div');
@@ -17649,7 +17685,7 @@ callHistoryText[callHistoryText.length-1]=`${c.name}：${_vcR2}`
                   d.style.color = isMe ? '#a8c8ff' : '#fff';
                   const _dispName = isMe ? (P().name||'你') : name;
                   d.innerHTML = `<b style="font-size:11px;opacity:0.8">${_dispName}：</b><br>${escHtml(text)}`;
-                  callHistoryText.push(`${_dispName}：${text}`);
+                  if(text!=='...')callHistoryText.push(`${_dispName}：${text}`);
               }
               historyBox.appendChild(d); historyBox.scrollTop = historyBox.scrollHeight;
           };
@@ -17685,7 +17721,7 @@ callHistoryText[callHistoryText.length-1]=`${c.name}：${_vcR2}`
             const _vcPe2 = P().name||'对方'
 const _vcTod2 = new Date().getHours()<6?'凌晨':new Date().getHours()<9?'早上':new Date().getHours()<12?'上午':new Date().getHours()<14?'中午':new Date().getHours()<18?'下午':new Date().getHours()<21?'晚上':'深夜'
 const _vcTime2 = pad(new Date().getHours())+':'+pad(new Date().getMinutes())
-const _vidHist1=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
+const _vidHist1=getMsgs(callCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
 const _vidPov1=store.get('callPov','first')
 _vidHist1.push({role:'user',content:'台词单独成行，用中文引号包裹，旁白留在引号外。'})
 _vidHist1.push({role:'user',content:_vidPov1==='third'
@@ -17695,7 +17731,7 @@ _vidHist1.push({role:'user',content:_vidPov1==='third'
             historyBox.innerHTML = '';
             appendCallMsg(c.name, '...', false);
             let _vidR1=''
-            await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_vidHist1,
+            await callRequest.request({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_vidHist1,
  maxTokens:500, stream:true, onChunk:(t)=>{
               if(isHungUp)return;_vidR1=t;
 const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span');if(sp)sp.textContent=_vidR1;else _el.lastChild.textContent=_vidR1};historyBox.scrollTop=historyBox.scrollHeight
@@ -17707,12 +17743,12 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
               alert('通话接通失败\n\n'+_e)
               return
             }
-            callHistoryText[callHistoryText.length-1]=`${c.name}：${_vidR1}`
+            callHistoryText.push(`${c.name}：${_vidR1}`)
             if(ttsApi.key){ const url = await genCallTTS(_vidR1,c); if(url && !isHungUp) playTtsUrl(url); }
           }, 2000);
 
           // 核心识图逻辑 (调用摄像头)
-          camBtn.onclick = () => fileInp.click();
+          camBtn.onclick = () => {if(!isHungUp&&!callRequest.busy)fileInp.click()};
           fileInp.onchange = (e) => {
               const f = e.target.files?.[0]; if(!f) return;
               const reader = new FileReader();
@@ -17765,13 +17801,13 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
 
           sendBtn.onclick = async () => {
               const text = inp.value.trim();
-              if(!text || isHungUp) return;
+              if(!text || isHungUp || callRequest.busy) return;
               inp.value = ''; appendCallMsg('我', text, true);
               
               sendBtn.style.opacity = '.5'; sendBtn.style.pointerEvents = 'none'; sendBtn.textContent = '...';
               
               const _vcPe3 = P().name||'对方'
-const _vidHist2=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
+const _vidHist2=getMsgs(callCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
 callHistoryText.forEach(t=>{const _u=t.startsWith(_vcPe3+'：')||(P().name&&t.startsWith(P().name+'：'));_vidHist2.push({role:_u?'user':'assistant',content:t.replace(/^[^：]+：/,'')})})
 const _vidPov2=store.get('callPov','first')
 _vidHist2.push({role:'user',content:'台词单独成行，用中文引号包裹，旁白留在引号外。'})
@@ -17780,7 +17816,7 @@ _vidHist2.push({role:'user',content:_vidPov2==='third'
   :`[我们正在视频通话，我说：]${text}[描写你的反应和回答，包含表情动作心理台词，200-400字。纯文字，不要状态栏/标签/格式标记。用"我"指代自己。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`})
 appendCallMsg(c.name, '...', false);
 let _vidR2=''
-await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_vidHist2,
+await callRequest.request({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_vidHist2,
  maxTokens:800, stream:true, onChunk:(t)=>{
   if(isHungUp)return;_vidR2=t;
 const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span');if(sp)sp.textContent=_vidR2;else _el.lastChild.textContent=_vidR2};historyBox.scrollTop=historyBox.scrollHeight
@@ -17793,22 +17829,24 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
                 alert('通话回复失败\n\n'+_e)
                 return
               }
-callHistoryText[callHistoryText.length-1]=`${c.name}：${_vidR2}`
+callHistoryText.push(`${c.name}：${_vidR2}`)
               sendBtn.style.opacity = '1'; sendBtn.style.pointerEvents = 'auto'; sendBtn.textContent = '发送';
               if(ttsApi.key){ const url = await genCallTTS(_vidR2,c);
  if(url && !isHungUp) playTtsUrl(url); }
           };
 
                     mb.querySelector('#_vchangup').onclick = () => {
+            if(isHungUp)return;
+            callRequest.close();
             isHungUp = true; clearInterval(timer);
             const duration = pad(Math.floor(seconds/60)) + ':' + pad(seconds%60);
             
-            const timeStr = ftime(now()), arr = getMsgs();
+            const timeStr = ftime(now()), arr = getMsgs(callCharId);
             arr.push({from:'c', text:`[${callType}通话] 时长 ${duration}`, time:timeStr, replied:true});
-            saveMsgs(activeCharId, arr);
+            saveMsgs(callCharId, arr);
             
             if (callHistoryText.length > 0) {
-               addMemoryEvent(activeCharId, `（视频通话 ${duration}）${callHistoryText.join(' / ')}`, 'videocall');
+               addMemoryEvent(callCharId, `（视频通话 ${duration}）${callHistoryText.join(' / ')}`, 'videocall');
             }
             close(); render('chat');
           };
