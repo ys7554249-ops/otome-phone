@@ -13525,12 +13525,13 @@ if(_htmlCardHit){
           </div>`
       }else if(txt.startsWith('[语音]')){
         const info=ttsDisplayText(txt).replace('[语音]','').trim()
+        const voiceSeconds=Math.floor(info.length/4)+1
         bubbleContent=`
-          <div style="border-radius:${radius};overflow:hidden;width:${Math.min(232,88+Math.floor(info.length/4)*11)}px">
-            <div class="_playtts _voicebubble" data-text="${encodeURIComponent(info)}" data-tts-text="${encodeURIComponent(chatTtsText(m,c,_msgIsOffline(m)))}" style="background:${isU?(n?'rgba(200,160,220,.22)':'rgba(245,213,222,.65)'):(n?'rgba(255,255,255,.1)':'rgba(255,255,255,.8)')};padding:10px 14px;display:flex;align-items:center;gap:10px;cursor:pointer">
+          <div style="border-radius:${radius};overflow:hidden;width:${Math.min(232,80+voiceSeconds*4)}px;max-width:100%;align-self:${isU?'flex-end':'flex-start'}">
+            <div class="_playtts _voicebubble" data-text="${encodeURIComponent(info)}" data-tts-text="${encodeURIComponent(chatTtsText(m,c,_msgIsOffline(m)))}" style="background:${isU?(n?'rgba(200,160,220,.22)':'rgba(245,213,222,.65)'):(n?'rgba(255,255,255,.1)':'rgba(255,255,255,.8)')};padding:8px 12px;display:flex;align-items:center;gap:6px;cursor:pointer">
               ${I.voicewave(n?'#d8a8c0':'var(--rose-d)',18)}
-              <div style="flex:1;height:24px;display:flex;align-items:center;gap:2px">${[...Array(12)].map((_,j)=>`<div style="width:2.5px;height:${4+Math.random()*16}px;border-radius:2px;background:${n?'rgba(216,168,192,.4)':'rgba(232,160,180,.35)'}"></div>`).join('')}</div>
-              <div style="font-size:10px;color:${n?'#b8a8c8':'var(--ink-l)'}">${Math.floor(info.length/4)+1}"</div>
+              <div style="flex:1;min-width:0;height:20px;display:flex;align-items:center;gap:2px">${Array.from({length:Math.min(12,3+Math.floor(voiceSeconds/3))},(_,j)=>`<div style="width:2.5px;height:${6+(j*7)%13}px;border-radius:2px;background:${n?'rgba(216,168,192,.4)':'rgba(232,160,180,.35)'}"></div>`).join('')}</div>
+              <div style="flex-shrink:0;font-size:10px;color:${n?'#b8a8c8':'var(--ink-l)'}">${voiceSeconds}"</div>
             </div>
           </div>`
 }else if(m.liveLink){
@@ -14063,9 +14064,12 @@ txt = '\u2063BLMX_RENDERED\u2063';
           }else{
                         const _customCss=_getCustomBubbleCss(isU)
             const _deco=_decoHtml(isU)
-            const _baseStyle=bubbleStyle+` font-size:13px; color:${clr}; line-height:1.6; letter-spacing:.3px; padding:8px 12px;`
+            const _textPadding=_msgIsOffline(m)?'8px 12px':'6px 12px'
+            const _baseStyle=bubbleStyle+` font-size:13px; color:${clr}; line-height:1.6; letter-spacing:.3px; padding:${_textPadding};`
             const _stickerOverride = (isOnlySticker && !m.quote) ? 'padding:0!important; background:transparent!important; border:none!important; box-shadow:none!important; ' : ''
-            const _finalStyle=_stickerOverride + (_customCss?(_customCss+`; font-size:13px; color:${clr}; line-height:1.6; letter-spacing:.3px; position:relative; overflow:visible; padding:8px 12px; display:inline-block; max-width:100%; box-sizing:border-box;`):_baseStyle)
+            // Keep the tools' intrinsic width from stretching ordinary online bubbles.
+            const _contentFit=!_msgIsOffline(m)&&!isOnlySticker?`width:fit-content;max-width:100%;box-sizing:border-box;align-self:${isU?'flex-end':'flex-start'};position:relative;`:''
+            const _finalStyle=_contentFit + _stickerOverride + (_customCss?(_customCss+`; font-size:13px; color:${clr}; line-height:1.6; letter-spacing:.3px; position:relative; overflow:visible; padding:${_textPadding}; display:inline-block; max-width:100%; box-sizing:border-box;`):_baseStyle)
             bubbleContent=`
               <div class="${isOnlySticker?'':'_bubble '+(isU?'_bubble-self':'_bubble-other')}" data-idx="${idx}" style="${_finalStyle}">
               ${_deco}
