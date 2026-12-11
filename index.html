@@ -16729,9 +16729,13 @@ if(typing.parentElement) typing.remove()
     
     // Consolidate this turn's voice lines before synthesis, keeping text and cards first.
     const voiceLines=processedLines.filter(item=>item.doTts)
-    if(!voiceLines.length&&!c.offlineMode&&ttsApi.autoVoice===true&&store.get('autoVoiceEnabled',true)===true&&Math.random()<0.2){
-      const lastText=processedLines.findLast(item=>item.from==='c'&&!item.text.startsWith('[')&&!/^\([^)]*https?:\/\//.test(item.text)&&!item._recallAfter&&!item.musicCard&&!item.dateInvite)
-      if(lastText){lastText.doTts=true;voiceLines.push(lastText)}
+    if(!voiceLines.length&&!c.offlineMode&&ttsApi.autoVoice===true&&store.get('autoVoiceEnabled',true)===true){
+      const candidates=processedLines.filter(item=>item.from==='c'&&!item.text.startsWith('[')&&!/^\([^)]*https?:\/\//.test(item.text)&&!item._recallAfter&&!item.musicCard&&!item.dateInvite)
+      // Preserve the chance of at least one success from the original per-line 20% trials.
+      if(candidates.length&&Math.random()<1-0.8**candidates.length){
+        const lastText=candidates[candidates.length-1]
+        lastText.doTts=true;voiceLines.push(lastText)
+      }
     }
     if(voiceLines.length){
       const voiceText=voiceLines.map(item=>item.text.replace(/^\[语音\]\s*/, '').trim()).filter(Boolean).join('\n')

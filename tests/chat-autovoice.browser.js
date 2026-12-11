@@ -61,6 +61,13 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
     ]);
     assert.equal(await page.locator('._voicebubble').count(), 1);
     assert.equal(requests, 0);
+    await page.evaluate(() => { Math.random = () => 0.6; });
+    await reply('第一句\n第二句\n第三句\n第四句\n第五句');
+    assert.equal(await page.locator('._voicebubble').count(), 1,
+      'multi-line replies preserve the previous automatic voice frequency');
+    assert.deepEqual(await page.evaluate(() => getMsgs().filter(m => m.from === 'c').map(m => m.text)),
+      ['第一句', '第二句', '第三句', '第四句', '[语音] 第五句']);
+    await page.evaluate(() => { Math.random = () => 0.1; });
     for (const offline of [false, true]) {
       for (const text of ['[语音回复] 你好', '旁白。“你好。”']) {
         await reply(text, offline);

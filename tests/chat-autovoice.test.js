@@ -9,9 +9,9 @@ const automatic = html.slice(start, html.indexOf('      // 【核心修复2】',
 test('a reply keeps text first and combines all voice lines into one final message', () => {
   const from = html.indexOf('    // Consolidate this turn');
   const code = html.slice(from, html.indexOf('    processedLines.forEach', from));
-  function merge(items, autoVoice = false, offlineMode = false) {
+  function merge(items, autoVoice = false, offlineMode = false, random = 0.1) {
     const ctx = { processedLines: items, c: { offlineMode }, ttsApi: { autoVoice },
-      store: { get: () => true }, Math: { random: () => 0.1 } };
+      store: { get: () => true }, Math: { random: () => random } };
     vm.runInNewContext(code, ctx);
     return items;
   }
@@ -29,6 +29,11 @@ test('a reply keeps text first and combines all voice lines into one final messa
     assert.equal(merge([{ from: 'c', text: '普通文字' }], enabled, offline)[0].text, '普通文字');
   }
   assert.equal(merge([{ from: 'c', text: '(开心:https://example.invalid/a.png)' }], true)[0].doTts, undefined);
+  const fiveLines = () => ['一', '二', '三', '四', '五'].map(text => ({ from: 'c', text }));
+  assert.equal(merge(fiveLines(), true, false, 0.6).filter(m => m.doTts).length, 1,
+    'five eligible lines retain the original 1 - 0.8^5 chance of a voice reply');
+  assert.equal(merge(fiveLines(), true, false, 0.7).filter(m => m.doTts).length, 0);
+  assert.equal(merge([{ from: 'c', text: '一句' }], true, false, 0.3)[0].doTts, undefined);
 });
 function harness(autoPlay, globalValue) {
   const calls = [], played = [], revoked = [];
