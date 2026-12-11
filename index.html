@@ -1086,6 +1086,16 @@ function _getCustomBubbleCss(isU){
   const key=isU?'_bubbleCssSelf':'_bubbleCssOther'
   return localStorage.getItem(key)||''
 }
+function _textBubbleStyle(isU,visual,isOffline,isOnlySticker,hasQuote=false){
+  const customCss=_getCustomBubbleCss(isU)
+  const padding=isOffline?'8px 12px':'6px 12px'
+  const typography=`font-size:13px; color:${visual.color}; line-height:1.6; letter-spacing:.3px;`
+  const contentFit=!isOffline&&!isOnlySticker?`width:fit-content;max-width:100%;box-sizing:border-box;align-self:${isU?'flex-end':'flex-start'};position:relative;`:''
+  const stickerOverride=isOnlySticker&&!hasQuote?'padding:0!important; background:transparent!important; border:none!important; box-shadow:none!important; ':''
+  return contentFit+stickerOverride+(customCss
+    ?customCss+`; ${typography} position:relative; overflow:visible; padding:${padding}; display:inline-block; max-width:100%; box-sizing:border-box;`
+    :(isOnlySticker&&!hasQuote?'padding:0; background:transparent; border:none; box-shadow:none;':visual.style)+` ${typography} padding:${padding};`)
+}
 function _getDecoImg(isU){
   const key=isU?'_bubbleDecoSelf':'_bubbleDecoOther'
   return localStorage.getItem(key)||''
@@ -14062,14 +14072,8 @@ txt = '\u2063BLMX_RENDERED\u2063';
           if(_isCardOnly && !m.quote){
             bubbleContent = `<div data-idx="${idx}" style="white-space:normal">${parsedText}</div>`;
           }else{
-                        const _customCss=_getCustomBubbleCss(isU)
             const _deco=_decoHtml(isU)
-            const _textPadding=_msgIsOffline(m)?'8px 12px':'6px 12px'
-            const _baseStyle=bubbleStyle+` font-size:13px; color:${clr}; line-height:1.6; letter-spacing:.3px; padding:${_textPadding};`
-            const _stickerOverride = (isOnlySticker && !m.quote) ? 'padding:0!important; background:transparent!important; border:none!important; box-shadow:none!important; ' : ''
-            // Keep the tools' intrinsic width from stretching ordinary online bubbles.
-            const _contentFit=!_msgIsOffline(m)&&!isOnlySticker?`width:fit-content;max-width:100%;box-sizing:border-box;align-self:${isU?'flex-end':'flex-start'};position:relative;`:''
-            const _finalStyle=_contentFit + _stickerOverride + (_customCss?(_customCss+`; font-size:13px; color:${clr}; line-height:1.6; letter-spacing:.3px; position:relative; overflow:visible; padding:${_textPadding}; display:inline-block; max-width:100%; box-sizing:border-box;`):_baseStyle)
+            const _finalStyle=_textBubbleStyle(isU,{...bubbleVisual,style:bubbleStyle},_msgIsOffline(m),isOnlySticker,!!m.quote)
             bubbleContent=`
               <div class="${isOnlySticker?'':'_bubble '+(isU?'_bubble-self':'_bubble-other')}" data-idx="${idx}" style="${_finalStyle}">
               ${_deco}
@@ -16144,22 +16148,23 @@ ${ctxMsgs}
 .replace(/\*(.*?)\*/g, '<em style="opacity:0.8;font-style:italic">$1</em>');
 
 const bubbleVisual=getBubbleStyle(true,n)
-let bubbleStyle = isOnlySticker
-    ? `padding:0; background:transparent; border:none;box-shadow:none;`
-    : bubbleVisual.style;
+const bubbleStyle=_textBubbleStyle(true,bubbleVisual,!!c.offlineMode,isOnlySticker)
 
     const row=ce('div')
     row.style.cssText='display:flex;flex-direction:column;align-items:flex-end;animation:fadeIn .3s;padding:0 0 0 40px'
-        const _editIdx = getMsgs().length - 1
+         const _editIdx = getMsgs().length - 1
+    row.className='_msgrow'
+    row.dataset.idx=_editIdx
     row.innerHTML=`
-      <div style="display:flex;align-items:flex-start;gap:8px;flex-direction:row-reverse">
-        <div style="flex-shrink:0">${avatarEl(P(),30,I.mirror(n?'#c8a8d0':'var(--rose)',14))}</div>
-        <div style="max-width:78%;display:flex;flex-direction:column">
-                <div class="${isOnlySticker?'':'_bubble _bubble-self'}" style="font-size:13px; color:${bubbleVisual.color}; line-height:1.8; ${bubbleStyle}">
+      <div style="display:flex;align-items:flex-start;gap:8px;flex-direction:row-reverse;width:100%;min-width:0">
+        <div style="flex:0 0 auto">${avatarEl(P(),30)}</div>
+        <div style="flex:0 1 auto;max-width:88%;min-width:0;display:flex;flex-direction:column;gap:2px">
+                <div class="${isOnlySticker?'':'_bubble _bubble-self'}" data-idx="${_editIdx}" style="${bubbleStyle}">
+          ${_decoHtml(true)}
 
-          <div style="white-space:pre-wrap">${parsedText}</div>
+          <div style="white-space:pre-wrap;word-break:break-word">${parsedText}</div>
         </div>
-        <div style="display:flex;justify-content:flex-end;margin-top:4px;gap:12px"><div class="_uedit" data-idx="${_editIdx}" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">编辑</div><div class="_uwithdraw" data-idx="${_editIdx}" style="font-size:9px;color:#c47a7a;cursor:pointer;opacity:.6">撤回</div></div>
+        <div style="display:flex;justify-content:flex-end;margin-top:4px;gap:12px"><div class="_uedit" data-idx="${_editIdx}" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">编辑</div><div class="_uwithdraw" data-idx="${_editIdx}" style="font-size:9px;color:#c47a7a;cursor:pointer;opacity:.6">撤回</div><div class="_msgdel" data-idx="${_editIdx}" style="font-size:9px;color:#c47a7a;cursor:pointer;opacity:.7">删除</div></div>
         </div>
       </div>
       <div style="font-size:9px;color:${n?'#9a8a9a':'var(--ink-l)'};opacity:.45;padding:3px 42px 0 0">${timeStr}</div>
