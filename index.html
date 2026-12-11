@@ -5987,6 +5987,12 @@ function _openVoiceMenu(el,pageX,pageY){
   },0)
 }
 
+async function genCallTTS(text,c){
+  const speech=chatTtsText({text},c,true)
+  if(!speech) return null
+  return genTTS(speech,c.voiceId?{voice:c.voiceId,voiceId:c.voiceId}:null)
+}
+
 async function genTTS(text,opts,config=ttsApi){
   const ttsApi={...config}
   opts=opts||{}
@@ -17078,17 +17084,7 @@ if(Math.random()<0.05&&!c.offlineMode){
             // 🎙️ 智能台词提取发音引擎
             const playCallAudio = async (text) => {
               if(!ttsApi.key || isHungUp) return;
-              // 提取引号里面的对白文字，如果没有引号，过滤掉小括号里的动作描述
-              const quotes = text.match(/[“"「『](.*?)[”"」』]/g);
-              let spoken = text;
-              if (quotes) {
-                spoken = quotes.map(q => q.slice(1, -1)).join('，');
-              } else {
-                spoken = text.replace(/[(（].*?[)）]/g, ''); 
-              }
-              if(!spoken.trim()) return;
-              
-              const url = await genTTS(spoken, c.voiceId?{voice:c.voiceId,voiceId:c.voiceId}:null);
+              const url = await genCallTTS(text,c);
               if(url && !isHungUp) playTtsUrl(url);
             }
 
@@ -17133,6 +17129,7 @@ _icHist.push({role:'user',content:callType==='语音'
             if (isHungUp) return;
             historyBox.innerHTML = '';
             appendMsg('...', false);
+            _icHist[_icHist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
             let _icR=''
             await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_icHist,
  maxTokens:callType==='语音'?200:500, stream:true, onChunk:(t)=>{
@@ -17170,6 +17167,7 @@ _r2Hist.push({role:'user',content:callType==='语音'
     ?`[我们正在视频通话，${_r2Pe}说了："${text}"。用第三人称小说体描写${c.name}的表情动作反应和回答，300-500字，台词用中文引号包裹。全程用"${c.name}"和"${_r2Pe}"称呼，不要出现"我""你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
     :`[我们正在视频通话，我说：]${text}[描写你的反应和回答，包含表情动作心理台词，200-400字。纯文字，不要状态栏/标签/格式标记。用"我"指代自己。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`)})
 appendMsg('...', false);
+_r2Hist[_r2Hist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
 let _r2Txt=''
 await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_r2Hist,
  maxTokens:callType==='语音'?300:800, stream:true, onChunk:(t)=>{
@@ -17494,6 +17492,7 @@ _clHist.push({role:'user',content:_clPov==='third'
             if (isHungUp) return;
             historyBox.innerHTML = '';
             appendCallMsg(c.name, '...', false);
+            _clHist[_clHist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
             let _clR=''
             await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_clHist,
  maxTokens:200, stream:true, onChunk:(t)=>{
@@ -17508,7 +17507,7 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
               return
             }
             callHistoryText[callHistoryText.length-1]=`${c.name}：${_clR}`
-            if(ttsApi.key){ const url = await genTTS(_clR); if(url && !isHungUp) playTtsUrl(url); }
+            if(ttsApi.key){ const url = await genCallTTS(_clR,c); if(url && !isHungUp) playTtsUrl(url); }
           }, 1500);
 
           sendBtn.onclick = async () => {
@@ -17525,6 +17524,7 @@ _vcHist.push({role:'user',content:_vcPov==='third'
   ?`[我们正在语音通话，${_vcPe}说了："${text}"。用第三人称小说体描写${c.name}的反应和回答，200-300字，台词用中文引号包裹。全程用"${c.name}"和"${_vcPe}"称呼，不要出现"我""你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
   :`[我们正在语音通话，我说：]${text}[用你平时说话的语气回复，简短自然，不超过50字。只输出你说的话，不要描写动作/环境/心理，不要引号，不要第三人称。]`})
 appendCallMsg(c.name, '...', false);
+_vcHist[_vcHist.length-1].content+='\n【台词格式】角色自己说出口的话必须单独成行并用中文引号包裹，覆盖前文不要引号的要求。动作、环境、心理描写放在引号外。'
 let _vcR2=''
 await callLLM({system:sysPrompt()+'\n\n【当前是通话场景】严禁输出<status>、<-EVE_DATA->、<-基础状态->、<-事件栏目->、心声、竖线分隔等任何结构化标签。只输出纯文字叙述或对话，不要任何标记。', messages:_vcHist,
  maxTokens:300, stream:true, onChunk:(t)=>{
@@ -17541,7 +17541,7 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
               }
 callHistoryText[callHistoryText.length-1]=`${c.name}：${_vcR2}`
               sendBtn.style.opacity = '1'; sendBtn.style.pointerEvents = 'auto'; sendBtn.textContent = '发送';
-              if(ttsApi.key){ const url = await genTTS(_vcR2);
+              if(ttsApi.key){ const url = await genCallTTS(_vcR2,c);
  if(url && !isHungUp) playTtsUrl(url); }
           };
 
@@ -17687,6 +17687,7 @@ const _vcTod2 = new Date().getHours()<6?'凌晨':new Date().getHours()<9?'早上
 const _vcTime2 = pad(new Date().getHours())+':'+pad(new Date().getMinutes())
 const _vidHist1=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
 const _vidPov1=store.get('callPov','first')
+_vidHist1.push({role:'user',content:'台词单独成行，用中文引号包裹，旁白留在引号外。'})
 _vidHist1.push({role:'user',content:_vidPov1==='third'
   ?`[现在是${_vcTod2}${_vcTime2}，${_vcPe2}给${c.name}打了视频电话，${c.name}接通了。用第三人称小说体描写：${_vcPe2}的屏幕上出现了${c.name}的画面——环境、表情动作、开口说的第一句话。150字以内，台词用中文引号包裹。全程用"${c.name}"和"${_vcPe2}"称呼，不要出现"我""你"。]`
   :`[现在是${_vcTod2}${_vcTime2}，${_vcPe2}给你打了视频电话，你刚接通。描写此刻场景：你这边的环境、你的表情动作、你说的第一句话。150字以内，纯文字，不要状态栏/标签/格式标记。用"我"指代自己。]`})
@@ -17707,7 +17708,7 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
               return
             }
             callHistoryText[callHistoryText.length-1]=`${c.name}：${_vidR1}`
-            if(ttsApi.key){ const url = await genTTS(_vidR1); if(url && !isHungUp) playTtsUrl(url); }
+            if(ttsApi.key){ const url = await genCallTTS(_vidR1,c); if(url && !isHungUp) playTtsUrl(url); }
           }, 2000);
 
           // 核心识图逻辑 (调用摄像头)
@@ -17726,7 +17727,7 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
                       const isClaude = api.provider === 'claude';
                       const base = (api.baseUrl || (isClaude ? 'https://api.anthropic.com' : 'https://api.openai.com/v1')).replace(/\/$/, '');
                       
-                      const visionPrompt = `我们在打视频电话，我用镜头照了一张画面给你看。请根据你看到的画面，结合你（${c.name}）的性格吐槽、评论或者互动（50字以内）。`;
+                      const visionPrompt = `我们在打视频电话，我用镜头照了一张画面给你看。请根据你看到的画面，结合你（${c.name}）的性格吐槽、评论或者互动（50字以内）。台词单独成行，用中文引号包裹，旁白留在引号外。`;
                       
                       if(isClaude) {
                           const mediaType = b64Data.match(/data:([^;]+)/)?.[1] || 'image/jpeg';
@@ -17750,10 +17751,10 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
                           if(r.ok) { const d = await r.json(); _recordModelUsage(d.usage,api.model); reply = d.choices?.[0]?.message?.content; }
                       }
                       
-                      if(!reply) reply = await callAI(`视频中我给你看了一个东西，你看完后回复我（50字内）。`);
+                      if(!reply) reply = await callAI(`视频中我给你看了一个东西，你看完后回复我（50字内）。台词单独成行，用中文引号包裹，旁白留在引号外。`);
                       if(isHungUp) return;
                       appendCallMsg(c.name, reply, false);
-                      if(ttsApi.key) { const u = await genTTS(reply); if(u) playTtsUrl(u); }
+                      if(ttsApi.key) { const u = await genCallTTS(reply,c); if(u && !isHungUp) playTtsUrl(u); }
                   } catch(e) {
                       appendCallMsg('系统', '对方没看清画面（识图失败）', false, true);
                   }
@@ -17773,6 +17774,7 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
 const _vidHist2=getMsgs(activeCharId).slice(-20).map(m=>({role:m.from==='u'?'user':'assistant',content:m.text||''}))
 callHistoryText.forEach(t=>{const _u=t.startsWith(_vcPe3+'：')||(P().name&&t.startsWith(P().name+'：'));_vidHist2.push({role:_u?'user':'assistant',content:t.replace(/^[^：]+：/,'')})})
 const _vidPov2=store.get('callPov','first')
+_vidHist2.push({role:'user',content:'台词单独成行，用中文引号包裹，旁白留在引号外。'})
 _vidHist2.push({role:'user',content:_vidPov2==='third'
   ?`[我们正在视频通话，${_vcPe3}说了："${text}"。用第三人称小说体描写${c.name}的表情动作反应和回答，300-500字，台词用中文引号包裹。全程用"${c.name}"和"${_vcPe3}"称呼，不要出现"我""你"。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`
   :`[我们正在视频通话，我说：]${text}[描写你的反应和回答，包含表情动作心理台词，200-400字。纯文字，不要状态栏/标签/格式标记。用"我"指代自己。当前时间${pad(new Date().getHours())}:${pad(new Date().getMinutes())}。]`})
@@ -17793,7 +17795,7 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
               }
 callHistoryText[callHistoryText.length-1]=`${c.name}：${_vidR2}`
               sendBtn.style.opacity = '1'; sendBtn.style.pointerEvents = 'auto'; sendBtn.textContent = '发送';
-              if(ttsApi.key){ const url = await genTTS(_vidR2);
+              if(ttsApi.key){ const url = await genCallTTS(_vidR2,c);
  if(url && !isHungUp) playTtsUrl(url); }
           };
 
