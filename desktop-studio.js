@@ -222,6 +222,7 @@ function openDesktopStudio(ctx){
     const vp=doc.createElement('meta');vp.name='viewport';vp.content='width=device-width,initial-scale=1';doc.head.appendChild(vp);
     for(const node of document.head.querySelectorAll('style,link[rel="stylesheet"]')){const copy=node.cloneNode(true);if(copy.tagName==='LINK')copy.href=node.href;doc.head.appendChild(copy);}
     doc.documentElement.style.cssText=document.documentElement.style.cssText;
+    for(const attr of ['data-ui','data-ui-page'])if(document.documentElement.hasAttribute(attr))doc.documentElement.setAttribute(attr,document.documentElement.getAttribute(attr));
     const shell=ctx.app.cloneNode(false);shell.appendChild(home);doc.body.appendChild(shell);
     const slider=home.querySelector('#_homeslider');slider.style.transform='translateX(-'+page*100/3+'%)';
     shell.querySelectorAll('script,iframe,object,embed,link,meta,base').forEach(n=>n.remove());

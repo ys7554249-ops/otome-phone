@@ -17,7 +17,7 @@ test('service worker revalidates navigation, preserves POST and returns real off
   assert.equal(calls[0][1].cache, 'no-cache');
   listeners.fetch({ request: { method: 'POST' }, respondWith: () => assert.fail('POST must pass through') });
   assert.equal(calls.length, 1);
-  for (const file of ['desktop-studio.js', 'desktop-widgets.js', 'desktop-css.js', 'desktop-widgets.css']) {
+  for (const file of ['desktop-studio.js', 'desktop-widgets.js', 'desktop-css.js', 'desktop-widgets.css', 'builtin-ui.css', 'builtin-ui.js', 'builtin-art.js']) {
     listeners.fetch({ request: { method: 'GET', mode: 'cors', url: 'https://app.test/'+file+'?v=20261206-remove-1' }, respondWith: p => { response = p; } });
     await response;
     assert.equal(calls.at(-1)[1].cache, 'no-cache');

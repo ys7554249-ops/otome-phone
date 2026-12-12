@@ -15,7 +15,9 @@
 <link rel="stylesheet" href="./desktop-widgets.css?v=20261206-studio-3">
 <script src="./desktop-css.js?v=20261206-remove-1"></script>
 <script src="./desktop-widgets.js?v=20261206-studio-3"></script>
-<script src="./desktop-studio.js?v=20261206-studio-3"></script>
+<script src="./desktop-studio.js?v=20261213-ui-2"></script>
+<script src="./builtin-art.js?v=20261213-art-1"></script>
+<script src="./builtin-ui.js?v=20261213-ui-2"></script>
 <script>
 if('serviceWorker' in navigator){
   // 先试探 sw.js 是否存在，存在才注册（兼容不支持PWA的平台）
@@ -143,17 +145,17 @@ input,textarea,select{font-family:'Noto Serif SC',Georgia,serif}
   100%{opacity:1;filter:blur(0)}
 }
 @media (min-width:0px){
-  body.night-mode{--ink:#ece0f0;--ink-l:#b8a8c8;--rose-d:#e0b8ce}
-  body.night-mode .card{background:rgba(255,255,255,.08)!important;border-color:rgba(200,180,220,.12)!important}
-  body.night-mode .card-t{color:#d8b8e0!important}
-  body.night-mode .btn-main{background:linear-gradient(135deg,rgba(200,168,208,.25),rgba(160,128,180,.3))!important;color:#e0d0e8!important;box-shadow:0 2px 12px rgba(160,128,180,.15)!important}
-  body.night-mode .btn-sub{background:rgba(255,255,255,.06)!important;border-color:rgba(200,180,220,.12)!important;color:#c8a8d0!important}
-  body.night-mode .list-item{background:rgba(255,255,255,.04)!important;border-color:rgba(200,180,220,.06)!important}
-  body.night-mode .modal-box{background:#2a2035!important}
-  body.night-mode .modal-title{color:#f0e0f0!important}
-  body.night-mode .inp{color:#e0d0e8!important}
-  body.night-mode .tarea{color:#e0d0e8!important}
-  body.night-mode .inp::placeholder,.tarea::placeholder{color:rgba(200,180,220,.3)!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode{--ink:#ece0f0;--ink-l:#b8a8c8;--rose-d:#e0b8ce}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .card{background:rgba(255,255,255,.08)!important;border-color:rgba(200,180,220,.12)!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .card-t{color:#d8b8e0!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .btn-main{background:linear-gradient(135deg,rgba(200,168,208,.25),rgba(160,128,180,.3))!important;color:#e0d0e8!important;box-shadow:0 2px 12px rgba(160,128,180,.15)!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .btn-sub{background:rgba(255,255,255,.06)!important;border-color:rgba(200,180,220,.12)!important;color:#c8a8d0!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .list-item{background:rgba(255,255,255,.04)!important;border-color:rgba(200,180,220,.06)!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .modal-box{background:#2a2035!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .modal-title{color:#f0e0f0!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .inp{color:#e0d0e8!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .tarea{color:#e0d0e8!important}
+  :where(html:not([data-ui]),html[data-ui-page=liveroom]) body.night-mode .inp::placeholder,.tarea::placeholder{color:rgba(200,180,220,.3)!important}
 }
 @keyframes vinylSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 .vinyl-spin{animation:vinylSpin 3s linear infinite}
@@ -232,6 +234,7 @@ body.night-mode .cs-sheet input[type=date]{color-scheme:dark}
   }
 }
 </script>
+<link rel="stylesheet" href="./builtin-ui.css?v=20261213-ui-2">
 </head>
 <body>
 <div id="app"></div>
@@ -990,6 +993,8 @@ const themes={
   nightviolet:{name:'暗夜紫',home:['linear-gradient(180deg,#d8d0e8,#e8e0f0 30%,#f0ecf8)','linear-gradient(180deg,#c0b0d8,#d8c8e8 25%,#e8e0f0)','linear-gradient(180deg,#8070a8,#a090c0 30%,#c8c0e0)','linear-gradient(180deg,#1a1828,#2a2040 30%,#3a3058)'],petal:'#c8b8e0',rose:'#9a86c4',roseL:'#d8cce8',roseD:'#6f5a9a',lav:'#b8a8d8'}
 }
 
+globalThis.OtomeUI?.register(themes)
+
 // ===== 自定义字体 / 聊天气泡 =====
 const DEFAULT_BUBBLE_STYLE={
   self:{
@@ -1036,6 +1041,9 @@ function getBubbleStyle(isU,n){
   const all=store.get('chatBubbleStyle',DEFAULT_BUBBLE_STYLE)||DEFAULT_BUBBLE_STYLE
   const def=isU?DEFAULT_BUBBLE_STYLE.self:DEFAULT_BUBBLE_STYLE.other
   const raw=Object.assign({},def,isU?all.self:all.other)
+  // Built-in palettes are defaults only; never replace saved bubble styles.
+  const uiBubble=globalThis.OtomeUI?.bubble(isU,n,store.get('theme','sakura'))
+  if(uiBubble&&(all===DEFAULT_BUBBLE_STYLE||JSON.stringify(all)===JSON.stringify(DEFAULT_BUBBLE_STYLE)))Object.assign(raw,uiBubble)
 
   const radius=Math.max(0,Math.min(50,Number(raw.radius)||16))
   const px=Math.max(4,Math.min(30,Number(raw.paddingX)||14))
@@ -4315,6 +4323,8 @@ function avatarEl(src,size,icon){
     }
     return`<div style="width:${size}px;height:${size}px;border-radius:50%;border:2px solid ${ic};background:url('${src}') center/cover;margin:0 auto"></div>`
   }
+  const uiAvatar=globalThis.OtomeUI?.avatar(size,icon)
+  if(uiAvatar)return uiAvatar
   return`<div style="width:${size}px;height:${size}px;border-radius:50%;border:2px solid ${ic};background:${n?'radial-gradient(circle,#4a3a5a,#3a2845)':'radial-gradient(circle,#fff,#f5e8ee)'};display:flex;align-items:center;justify-content:center;margin:0 auto">${icon||I.rose(ic,size>60?36:20)}</div>`
 }
 // ===== 通用LLM调用（消灭所有重复代码） =====
@@ -7619,6 +7629,7 @@ function _setPageTeardown(fn){
   }
 }
 function render(page){
+  globalThis.OtomeUI?.page(page)
   const viewScope=JSON.stringify([store._realKey('globalMemory'),activeCharId,activePersonaId,_memKey(activeCharId),charList.find(c=>c.id===activeCharId)?.bindPersonaId])
   if(_memoryViewScope&&(_memoryViewScope!==viewScope||(_curPage==='chat'&&page!=='chat'))){
     for(const request of _chatRequestOwners.values()){
@@ -8688,6 +8699,7 @@ _s3grid.appendChild(roomBtn(`<svg width="26" height="26" viewBox="0 0 48 48" fil
 _s3grid.appendChild(roomBtn(_usageIcon(_c3accent,26),'用量统计',()=>render('modelusage')))
 
 // 组装
+  globalThis.OtomeUI?.decorateHome({p,s1body,av,grid,polaroidSection,_calCard,_s3body,_s3grid,c,hasPhoto,desktopLayout,desktopItems,iconLook:store.get('iconLook',null)})
   if(desktopLayout||desktopItems.length){
     const first=s1body.children;
     const entries=[
@@ -24006,6 +24018,7 @@ pages.beauty=()=>{
       <div class="_beautyTab" data-tab="font">字体</div>
       <div class="_beautyTab" data-tab="lib">方案</div>
     </div>
+    ${globalThis.OtomeUI?.gallery(curTheme,store.get('iconLook',null))||''}
     <div class="card"><div class="card-t">桌面布局</div><button id="_desktopStudio" class="dw-entry"><small>THE LITTLE DESKTOP ATELIER</small><b>把喜欢，布置在整个应用桌面上</b><span>应用图标与四款卡片自由搭配</span><br><small>桌面布局 / 自由定位 / 实时预览 →</small></button></div>
         <div class="card">
       <div class="card-t">背景壁纸</div>
@@ -24169,7 +24182,7 @@ pages.beauty=()=>{
       <div class="card-t">主题色</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <div class="_themeopt" data-v="none" style="padding:8px 14px;border-radius:14px;cursor:pointer;background:${curTheme==='none'?'rgba(245,213,222,.45)':'rgba(255,255,255,.55)'};font-size:12px;border:${curTheme==='none'?'1.5px solid var(--rose)':'1px solid transparent'}">无</div>
-        ${Object.keys(themes).map(k=>`<div class="_themeopt" data-v="${k}" style="padding:8px 14px;border-radius:14px;cursor:pointer;background:${curTheme===k?'rgba(245,213,222,.45)':'rgba(255,255,255,.55)'};font-size:12px;border:${curTheme===k?'1.5px solid var(--rose)':'1px solid transparent'}">${themes[k].name}</div>`).join('')}
+        ${Object.keys(themes).filter(k=>!themes[k].builtin).map(k=>`<div class="_themeopt" data-v="${k}" style="padding:8px 14px;border-radius:14px;cursor:pointer;background:${curTheme===k?'rgba(245,213,222,.45)':'rgba(255,255,255,.55)'};font-size:12px;border:${curTheme===k?'1.5px solid var(--rose)':'1px solid transparent'}">${themes[k].name}</div>`).join('')}
       </div>
     </div>
     <div class="card">
@@ -24211,6 +24224,11 @@ pages.beauty=()=>{
 
   // ── 标签分区切换 ──
   body.querySelector('#_desktopStudio').onclick=editDesktopLayout
+  globalThis.OtomeUI?.bindGallery(body,{
+    read:()=>store.get('iconLook',null),save:look=>store.set('iconLook',look),uploads:()=>store.get('customAppIcons',{}),
+    theme:()=>curTheme,night:isN,modal:showModal,select:key=>{store.set('theme',key);curTheme=key},
+    home:()=>render('home'),toast:showToast
+  })
   ;(function(){
     const tabMap={
       '主题色':'theme','毛玻璃强度':'theme','自定义 CSS':'theme',
@@ -24273,9 +24291,9 @@ pages.beauty=()=>{
   })
 
   // === 应用图标自定义 ===
-  const _appLabels=['微信','主题','直播','副本','邂逅','世界书','约会','生图','马甲','地图','羁绊','论坛','预设','设置','钱包','助手','养成','查岗','音乐','用量统计'];
+  const _appLabels=['微信','主题','直播','副本','邂逅','世界书','约会','生图','马甲','地图','羁绊','论坛','预设','设置','钱包','助手','养成','查岗','音乐','同人','游戏','用量统计'];
   const _appDefaultSvg={
-    '用量统计':_usageIcon('#aaa',20),
+    '同人':I.book('#aaa',20),'游戏':I.heart('#aaa',20),'用量统计':_usageIcon('#aaa',20),
     '微信':I.chat('#aaa',20),'主题':I.rose('#aaa',20),'直播':I.mic('#aaa',20),'副本':I.swords('#aaa',20),
     '邂逅':I.contacts('#aaa',20),'世界书':I.book('#aaa',20),'约会':I.calendar('#aaa',20),
     '生图':I.img('#aaa',20),'马甲':I.mirror('#aaa',20),'地图':I.map('#aaa',20),
@@ -24635,6 +24653,7 @@ const renderBeautyLib=()=>{
       if(b.desktopWidgets!==undefined)store.set('desktopWidgets',DesktopWidgets.normalize(b.desktopWidgets))
       store.set('desktopLayout',b.desktopLayout?DesktopWidgets.layout(b.desktopLayout,b.desktopWidgets):null)
       if(b.theme!==undefined)store.set('theme',b.theme)
+      if(globalThis.OtomeUI)store.set('iconLook',OtomeUI.normalize(b.iconLook))
       if(b.fontMode)store.set('fontMode',b.fontMode)
       if(b.blurMode)store.set('blurMode',b.blurMode)
       if(b.wallpaper!==undefined)store.set('wallpaper',b.wallpaper)
@@ -24692,7 +24711,7 @@ body.querySelector('#_savebeautylib')?.addEventListener('click',()=>{
     name,
     desktopWidgets:DesktopWidgets.normalize(store.get('desktopWidgets',[])),
     desktopLayout:store.get('desktopLayout',null),
-    theme:store.get('theme','sakura'),
+    theme:store.get('theme','sakura'),iconLook:store.get('iconLook',null),
     fontMode:store.get('fontMode','serif'),
     blurMode:store.get('blurMode','soft'),
     wallpaper:store.get('wallpaper',''),
@@ -24725,7 +24744,7 @@ body.querySelector('#_savebeautylib')?.addEventListener('click',()=>{
 const _BEAUTY_DEFAULTS={
   desktopLayout:null,
   desktopWidgets:[],
-  theme:'sakura',fontMode:'serif',blurMode:'soft',chatFontSize:'13',
+  theme:'sakura',iconLook:null,fontMode:'serif',blurMode:'soft',chatFontSize:'13',
   wallpaper:'',chatWall:'',groupWall:'',momentsWall:'',
   customCSS:'',customFontName:'',customFontUrl:'',
   chatBubbleStyle:DEFAULT_BUBBLE_STYLE,customAppIcons:{}
@@ -24792,7 +24811,8 @@ body.querySelector('#_impbeauty')?.addEventListener('click',()=>{
     if('desktopWidgets' in s)sp.desktopWidgets=DesktopWidgets.normalize(s.desktopWidgets)
     sp.desktopLayout=s.desktopLayout?DesktopWidgets.layout(s.desktopLayout,sp.desktopWidgets||[]):null
     const take=(k,ok,label)=>{ if(!(k in s))return; if(ok(s[k]))sp[k]=s[k]; else skipped.push(label) }
-    take('theme',v=>v==='none'||(typeof v==='string'&&!!themes[v]),'主题色')
+    take('theme',v=>v==='none'||(typeof v==='string'&&Object.prototype.hasOwnProperty.call(themes,v)),'主题色')
+    if(globalThis.OtomeUI&&('theme' in sp||'iconLook' in s))sp.iconLook=OtomeUI.normalize(s.iconLook)
     take('fontMode',v=>['serif','sans','cute','custom'].includes(v),'字体模式')
     take('blurMode',v=>['off','soft','strong'].includes(v),'毛玻璃')
     take('chatFontSize',v=>['12','13','14','15','16'].includes(v),'聊天字号')
@@ -24823,7 +24843,7 @@ body.querySelector('#_impbeauty')?.addEventListener('click',()=>{
       name:'导入前备份 '+new Date().toLocaleString('zh-CN',{hour12:false}),
       desktopWidgets:DesktopWidgets.normalize(store.get('desktopWidgets',[])),
       desktopLayout:store.get('desktopLayout',null),
-      theme:store.get('theme','sakura'),
+      theme:store.get('theme','sakura'),iconLook:store.get('iconLook',null),
       fontMode:store.get('fontMode','serif'),
       blurMode:store.get('blurMode','soft'),
       wallpaper:store.get('wallpaper',''),
@@ -25323,6 +25343,7 @@ function rollbackCSS(){
 
 function applyBeauty(){
   curTheme=store.get('theme','sakura')
+  globalThis.OtomeUI?.sync(curTheme,isN(),window.__SAFE_MODE__||document.documentElement.dataset.skin==='plum')
   const wall=store.get('wallpaper',''),
       fontMode=store.get('fontMode','serif'),
       fontUrl=store.get('customFontUrl','').trim(),
@@ -25418,6 +25439,8 @@ if(wall){
   }
   let customStyle=document.getElementById('_customCSS')
   if(!customStyle){customStyle=document.createElement('style');customStyle.id='_customCSS';document.head.appendChild(customStyle)}
+  // Keep user styling after the built-in sheet, including early boot CSS.
+  if(document.documentElement.dataset.ui)document.head.appendChild(customStyle)
   // 🚑 安全模式下不注入自定义CSS，防止卡死
   if(window.__SAFE_MODE__){
     customStyle.textContent = '/* 🚑 SAFE MODE - custom CSS disabled */'
