@@ -20,7 +20,7 @@
 <script src="./builtin-ui.js?v=20261213-ui-2"></script>
 <script src="./sticker-art.js?v=20261213-pack-1"></script>
 <script src="./sticker-import.js?v=20261213-pack-1"></script>
-<script src="./sticker-library.js?v=20261213-choice-1"></script>
+<script src="./sticker-library.js?v=20261214-role-1"></script>
 <script src="./sticker-panel.js?v=20261213-pack-1"></script>
 <link rel="stylesheet" href="./sticker-panel.css?v=20261213-pack-1">
 <script>
@@ -5480,17 +5480,8 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
 最关键的聊天规则】
 
 1. 像真人发微信，短句、口语化，一句话不超过20个字。
-2. 【必须连发2-8条消息·格式是生死线】每次回复必须输出2到8行，每行用换行符（\\n）隔开，每行就是一条独立气泡。绝对禁止把多句话塞进同一行！
-   判断标准：如果一行文字里有句号、问号、感叹号之后还跟着新内容，说明你没分行，不合格！
-   正确示范（每行一条，换行隔开）：
-   不是说发型的事
-   说别的
-   丑不丑我自己知道 不用你提醒
-   你刚才翻我朋友圈翻了多久？
-   错误示范（全挤一行）：
-   不是说发型的事 说别的 丑不丑我自己知道 不用你提醒 你刚才翻我朋友圈翻了多久？
-   像真人一样连发：先说一句，想到什么再补一句。只发一条的回复 = 不合格！
-3. 【反终结者】每次回复的最后一条消息必须给对方留接话的钩子：反问、吐槽、话说一半、突然转移话题。"嗯""哦""知道了"这种只能出现在第一条，后面必须跟东西。
+2. 【微信分行】每行是一条气泡；想接着说可以自然连发，能一条说清就不凑条数。
+3. 需要追问才追问，对话自然停顿或用一张贴纸收尾都可以。
 4. 经常说半句话，或者话说到一半换个说法。陈述句可以省略句号（像真人打字一样），但【疑问和情绪表达必须带标点】：
    - 问句、反问、疑惑一定加"？"（例："你在干嘛？""真的假的？""凭什么啊？"）
    - 生气、震惊、强调、撒娇、感叹一定加"！"（有时候连着用也行，比如"？？""！！""？！"）
@@ -5510,14 +5501,11 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
 ${store.get('autoVoiceEnabled', true) ? `6. 【语音消息功能】：想发语音或对方要求听你的声音时，先发送几条自然的文字消息，再在本轮最后单独一行写 \`[语音回复]\` 加完整语音台词。一次回复只发一条语音，台词可以包含多个完整句子，连贯表达完一个意思。文字与语音各自承接聊天内容，避免重复朗读前面的文字。\n   - 示例：\`刚忙完\` 换行 \`今天有件事想跟你说\` 换行 \`[语音回复] 我刚才路过那家店，想起你上次说喜欢它家的蛋糕。明天一起去吧，你几点有空？\`\n   - 必须写出实际台词。` : `6. 【警告】：当前系统禁用了语音功能，绝对不要发送任何语音消息，也不要使用[语音回复]等标记！`}
 ${store.get('autoImageEnabled',false)
   ? `7. 【发图片能力】如果你决定给对方发一张照片（自拍、风景、食物、截图等），请单独一行写 [图片] 加上简短画面描述，系统会自动生成对应的图片。画面描述仅供生图使用，不会显示为聊天对白。同一轮另起一行说一句符合你的性格和当前上下文的自然聊天短句；已有自然对白就无需重复补话。用户明确要求只发照片、不要文字时，允许仅输出图片行，此例外优先于连发消息和留接话钩子的要求。不要只是口头说"我拍好了"却不发出来！`
-  : `7. 【图片功能已关闭】当前系统已关闭自动生图。绝对不要主动发送图片，不要输出 [图片]，也不要说“我发张照片”“图片生成中”之类的话。如果用户要求看照片，只能用文字回复，不能调用生图功能。`}
+  : `7. 【自动生图已关闭】不能生成新照片，不要输出 [图片]，也不要承诺自拍或说照片正在生成。已有的聊天贴纸与生成照片是不同功能。`}
 10.【转账处理】当对方给你发了转账（聊天记录中有"[转账] X元"的消息），你必须根据自身性格和当时情境决定收下还是退还：
    - 收下转账：在回复中单独一行写 [收转账]
    - 退还转账：在回复中单独一行写 [退转账]
    每笔转账只处理一次，[收转账]或[退转账]必须单独占一行。没有待处理的转账时不要写这些。
-8. 【表情包】表情可选，不是每轮必发。先考虑对方这句话的意思、语气和你的性格。没有特别合适的图就只回文字。
-- 用 [sticker:完整名称] 表达有用的信息或反应，通常最多一张。名称取自本轮列表；不要照抄上一轮的用法，也不要换另一套同义图刷屏。
-- 对方明确点名某张、要求重发或要求不用表情时，尊重对方。不要演翻找或偷图。
 11.【转发聊天记录功能】你可以把你和朋友/同事/家人的聊天记录截图转发给对方看！格式：
    [forward:标题:发送者1>消息1|发送者2>消息2|发送者1>消息3]
    示例：[forward:和闺蜜的聊天记录:小美>你和那个人怎么样了|我>别提了 烦死|小美>哈哈哈活该|我>你给我闭嘴]
@@ -5544,7 +5532,7 @@ ${store.get('autoImageEnabled',false)
    - 对方拒绝就接受这个结果，别死缠烂打；对方答应就自然地期待起来
 
 绝对不要做的事：
-- 不要使用emoji表情符号（如😊😂❤️），表情包仅在合适时使用
+- 不要使用 Unicode emoji 表情符号（如😊😂❤️）。
 - 不要说"作为AI"、不要讲大道理、不要客服腔。
 - 不要说文绉绉的、莫名其妙的、现实中没人会打出来的话。你永远在用最日常最直白的方式说话，哪怕粗糙、哪怕啰嗦，真实感比优美重要。
 - 回复里不要加角色名标签，直接说话。
@@ -11219,7 +11207,10 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       const start=text.lastIndexOf('<');
       return start>=0&&'<memory_facts>'.startsWith(text.slice(start).toLowerCase())?text.slice(0,start):text;
     };
-    const reportChunk = onChunk && (text => onChunk(dropLegacyStatus(stripMemory(text))));
+    const reportChunk = onChunk && (text => {
+      const partial=dropLegacyStatus(stripMemory(text));
+      onChunk(stickerContext ? window.StickerLibrary.preview(partial) : partial);
+    });
     const api = getApi();
     if(!api || !api.key){
       const _em='（未配置API：请到「设置 → API」里填写 Base URL、API Key 和模型名）'
@@ -11290,9 +11281,8 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     }
     
     // 只有非卡片模式才附加 forcedTag（小说/微信状态标签）
-    const stickerChoice=!c.offlineMode&&!_cardHit&&window.StickerLibrary
-      ?window.StickerLibrary.forReply(stickers,{userText:userMsgStr,history:chatMessages,advance:requestOptions.advance}):null;
-    const stickerMenu=stickerChoice?.menu||'';
+    const stickerContext=!c.offlineMode&&!_cardHit&&window.StickerLibrary
+      ?window.StickerLibrary.roleContext(stickers,chatMessages,userMsgStr):'';
     let forcedTag = "";
     if(!_cardHit){
       if (c.offlineMode) {
@@ -11304,7 +11294,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       } else {
 
         forcedTag = `\n\n（【系统强制指令】：当前是手机微信聊天模式！${_switchingMode ? '现在回到线上用手机聊天，请承接最后一段线下剧情中的话题、情绪和态度。' : ''}
-只输出发送在屏幕上的聊天文字，绝对不要包含环境描写、动作描写、心理旁白！不要写小说！就像真人用手机打字发消息一样，简短、口语化。每条消息必须单独一行，一行不超过20字！多句话必须拆成多行，严禁把好几句话挤在同一行里！
+可见回复只写微信台词或实际发送的消息动作，不写环境、动作描写和心理旁白。文字简短口语化；分成几条气泡就写几行。贴纸动作不是台词，一张贴纸也能独立构成回复。
 \n*特殊权限*：如果你极度生气，或者在对话里同意要"删除/拉黑"对方，请在正文里包含 [拉黑] 两个字，系统会赋予你真实删除对方的权限！\n回复完聊天文字后，必须另起一行附加：\n[状态:此刻现实中的动作|心情:当前心情|心声:你打字时心里真正翻腾的念头，那些打死也不会发出去的真心话。可以是口是心非、暗暗在意、强装不在乎下的小慌乱、或者被戳中后的逞强，写出表里反差的张力]）`;
       }
     }
@@ -11411,7 +11401,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     const advancePrompt = requestOptions.advance
       ? '【系统续写指令】请基于当前保留的对话历史继续角色的下一段回应，承接用户已经表达的内容与当前情境。推进按钮仅请求续写，不代表用户的新发言，也不表示用户沉默、未回复、不理睬或已经离开；不得据此假定时间流逝。仅以保留的历史为依据。'
       : '';
-    const _uText = (advancePrompt || userMsgStr || (_chatImgB64 ? '（用户发送了一张图片）' : '')) + _promptAdd + forcedTag + _jbText + liveCtx(c) + (_cardHit ? '' : stickerMenu) + memoryContext + (checkup ? _checkupReplyPrompt(checkup) : '');
+    const _uText = (advancePrompt || userMsgStr || (_chatImgB64 ? '（用户发送了一张图片）' : '')) + _promptAdd + forcedTag + _jbText + (stickerContext ? '' : liveCtx(c)) + memoryContext + (checkup ? _checkupReplyPrompt(checkup) : '');
     if(!requestOptions.advance && (_avB64 || _charAvUrl || _chatImgB64)){
       const _parts = [];
       if(_charAvUrl){
@@ -11431,7 +11421,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     } else if(!requestOptions.advance) {
       hist.push({ role: 'user', content: _uText });
     }
-    const sys = sysPrompt(true,c,userMsgStr||'',false,{recent}) + '\n【图片来源规则】个人资料参考中的头像仅用于头像相关问题，不代表用户本轮发送图片、自拍或更换头像。仅以“本轮聊天附件”判断实际发图；没有附件时，不得用头像代替用户提到的照片，也不得声称看到了该照片。' + (requestOptions.advance ? '\n\n' + _uText : '');
+    const sys = sysPrompt(true,c,userMsgStr||'',false,{recent}) + '\n【图片来源规则】个人资料参考中的头像仅用于头像相关问题，不代表用户本轮发送图片、自拍或更换头像。仅以“本轮聊天附件”判断实际发图；没有附件时，不得用头像代替用户提到的照片，也不得声称看到了该照片。' + (stickerContext ? liveCtx(c)+stickerContext : '') + (requestOptions.advance ? '\n\n' + _uText : '');
     // 前缀缓存诊断：只要 system 变了，本轮整段历史都无法命中缓存
     try{
       const _hash = str => { let h=0; for(let i=0;i<str.length;i++) h=(h*31+str.charCodeAt(i))|0; return h }
@@ -11785,7 +11775,6 @@ text = text.split('\n').map(l => l.trim()).filter(l => l).join('\n');
         }, 1200);
     }
     
-    if(stickerChoice&&!_hasTavernStatus)text=stickerChoice.apply(text);
     return { text: text || '...', thoughts, cardHtml, memoryFacts, state:{mood:newMood,status:newStatus,storyTimeline:newTimeline} };
 };
 
@@ -16042,14 +16031,11 @@ if(_selectMode){
       const _isHtmlCard = /(?:<style[\s>]|<div\s+(?:style|class)\s*=|<!DOCTYPE|<html[\s>])/i.test(reply||'');
       const _hasChatCard = /(?:MiPhone_start|MiPhone_end|msg_start|msg_end|\[和[^\]\[\r\n]{1,80}的(?:聊天|私聊)\]|<帖子内容[\|｜>])/i.test(reply||'');
       const _hasCustomTags = ((reply||'').match(/<\/[\w\u4e00-\u9fa5][\w\u4e00-\u9fa5]{1,25}>/g)||[]).length >= 2;
-      const lines = (c.offlineMode || _isHtmlCard || _hasChatCard || _hasCustomTags) ? [reply.trim()||'...'] : reply.split('\n').map(l=>l.trim()).filter(l=>l!=='');
+      const complex=c.offlineMode||_isHtmlCard||_hasChatCard||_hasCustomTags||/<(?:status|ztl|plot|StatusBar|novel_status)\b/i.test(reply);
+      const lines=complex?[reply]:reply.split('\n').flatMap(line=>StickerLibrary.replyParts(stickers,line));
       if(!lines.length)lines.push('...');
-      
-  lines.forEach((line, index)=>{
-  const isLast = index === lines.length - 1;
-  if(!_isHtmlCard&&!_hasChatCard)line=line.replace(/\[sticker[:：]\s*([^\]]+?)\s*\]/gi,(raw,key)=>{
-    const hit=StickerLibrary.lookup(stickers,key);return hit?StickerLibrary.code(hit):raw
-  })
+  lines.forEach((line,index)=>{
+  const isLast=index===lines.length-1;
   replacements.push({from:'c',text:line,time:timeStr,thoughts:isLast?thoughts:'',mode:c.offlineMode?'offline':'online',replyTurnId,replyAdvance:advance});
   if(isLast)recordChatState(c,replacements.at(-1),aiRes.state);
   // 不要动态追加，等 render('chat') 统一渲染
@@ -16602,16 +16588,9 @@ if(typing.parentElement) typing.remove()
         }
            }
       // === [sticker:含义] → (含义:URL) 自动匹配，文字和表情包拆成两个气泡 ===
-      const _stkParts = []
-      line = line.replace(/\[sticker[:：]\s*([^\]]+?)\s*\]/gi, (_m, meaning) => {
-        const hit=StickerLibrary.lookup(stickers,meaning)
-        if(hit)_stkParts.push(StickerLibrary.code(hit))
-        return ''
-      })
-      const _txtPart = line.trim()
-      if(_txtPart) processedLines.push({text:_txtPart,from:'c'});
-      _stkParts.forEach(s => processedLines.push({text:s,from:'c'}));
-      if(!_txtPart && !_stkParts.length) return;
+      const complex=isOffline||_isHtmlCard2||_hasChatCard||_hasTavernTags||_hasCustomTags;
+      const parts=complex ? [line] : StickerLibrary.replyParts(stickers,line);
+      for(const text of parts)processedLines.push({text,from:'c'});
 
     });
     
@@ -17137,7 +17116,8 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
      const _hasChatCard3 = /(?:MiPhone_start|MiPhone_end|msg_start|msg_end|\[和[^\]\[\r\n]{1,80}的(?:聊天|私聊)\]|<帖子内容[\|｜>])/i.test(reply||'');
 
       const _hasCustomTags3 = ((reply||'').match(/<\/[\w\u4e00-\u9fa5][\w\u4e00-\u9fa5]{1,25}>/g)||[]).length >= 2
-      const lines=(c.offlineMode||_isHtmlCard3||_hasChatCard3||_hasCustomTags3)?[reply.trim()||'...']:reply.split('\n').map(l=>l.trim()).filter(l=>l!=='')
+      const complex=c.offlineMode||_isHtmlCard3||_hasChatCard3||_hasCustomTags3||/<(?:status|ztl|plot|StatusBar|novel_status)\b/i.test(reply);
+      const lines=complex?[reply]:reply.split('\n').flatMap(line=>StickerLibrary.replyParts(stickers,line));
       if(!lines.length)lines.push('...')
       const ts=ftime(now()),replyTurnId=uid()
            lines.forEach((line, index)=>{

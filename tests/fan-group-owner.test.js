@@ -283,9 +283,9 @@ for (const tavern of [false, true]) test(`main private chat prompt preserves own
   assert.match(prompt, /MiPhone_start.*MiPhone_end.*<status>/);
   if (tavern) {
     assert.match(prompt, /线上聊天·酒馆角色/);
-    assert.doesNotMatch(prompt, /必须连发2-8条消息|回复里不要加角色名标签/);
+    assert.doesNotMatch(prompt, /微信分行|回复里不要加角色名标签/);
   } else {
-    assert.match(prompt, /必须连发2-8条消息/);
+    assert.match(prompt, /微信分行/);
   }
   assert.match(prompt, /群主：江逾白/);
   assert.match(prompt, /旧.*身份错误/);
