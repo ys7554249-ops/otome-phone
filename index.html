@@ -18,6 +18,11 @@
 <script src="./desktop-studio.js?v=20261213-ui-2"></script>
 <script src="./builtin-art.js?v=20261213-art-1"></script>
 <script src="./builtin-ui.js?v=20261213-ui-2"></script>
+<script src="./sticker-art.js?v=20261213-pack-1"></script>
+<script src="./sticker-import.js?v=20261213-pack-1"></script>
+<script src="./sticker-library.js?v=20261213-pack-1"></script>
+<script src="./sticker-panel.js?v=20261213-pack-1"></script>
+<link rel="stylesheet" href="./sticker-panel.css?v=20261213-pack-1">
 <script>
 if('serviceWorker' in navigator){
   // 先试探 sw.js 是否存在，存在才注册（兼容不支持PWA的平台）
@@ -776,10 +781,13 @@ const dataDB = {
       req.onerror = () => resolve(undefined);
     });
   },
-  set(key, value) {
+  set(key, value, companion) {
     return new Promise((resolve, reject) => {
       const tx = dataDB._db.transaction('data', 'readwrite');
-      tx.objectStore('data').put({ key, value });
+      try {
+        tx.objectStore('data').put({ key, value });
+        if(companion)tx.objectStore('data').put(companion);
+      } catch(error){ tx.abort(); reject(error); return; }
       tx.oncomplete = () => resolve();
       tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB write failed'));
     });
@@ -2370,106 +2378,34 @@ function updateActiveChar(){
 }
 
 
-let stickers=store.get('stickers',[])
-function saveStickers(){store.set('stickers',stickers)}
-
-// ===== 内置表情包数据 =====
-const BUILTIN_KAOMOJI = {};
-const BUILTIN_EMOJI = {};
-let _stkPanelTab = 'mine';
-let _stkPanelCat = '';
-
-// 表情包分组：从 URL 或含义推断"包名"（去扩展名、去数字序号、去括号说明）
-function stickerStemOf(url, meaning){
-  let name = ''
-  const clean = (url || '').split('?')[0].split('#')[0]
-  const last = clean.split('/').filter(Boolean).pop() || ''
-  if(last){
-    name = last.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[@_\-.]+$/,'').trim()
-  }
-  if(!name){
-    name = (meaning || '').replace(/[（(【\[].*?[)）】\]]/g, '')
-  }
-  name = name.replace(/[\d_\-.\s]+$/,'').trim()
-  return name || '未命名'
+function readStickers(){
+  const list=store.get('stickers',[])
+  return Array.isArray(list)?list.filter(s=>s&&typeof s.url==='string'):[]
 }
-
-// 把未分组表情包自动聚成组：同名（链接文件名/含义）2 个以上成一组，单张归「默认表情」
-function autoGroupStickers(){
-  const pending = stickers.filter(s => !s.group || !String(s.group).trim())
-  if(!pending.length){ alert('没有需要分组的表情包'); return }
-  const cnt = {}
-  pending.forEach(s => { const k = stickerStemOf(s.url, s.meaning); cnt[k] = (cnt[k] || 0) + 1 })
-  pending.forEach(s => {
-    const k = stickerStemOf(s.url, s.meaning)
-    s.group = cnt[k] >= 2 ? k : '默认表情'
-  })
-  saveStickers()
-  alert('已智能分组：同名表情聚成一组，单张的归入「默认表情」')
-}
-
-// 宽松解析表情包文本：支持 (含义:链接)、含义 链接、纯链接、JSON 数组/对象、逗号/空格/换行分隔
-// 链接支持 http/https/data/blob，只要能当表情包用的图都收
-function parseStickerBulk(text){
-  const out = []
-  const seen = new Set()
-  const add = (meaning, url) => {
-    if(typeof url !== 'string') return
-    url = url.trim()
-    if(!url) return
-    if(!/^(https?:\/\/|data:|blob:)/i.test(url)) return
-    if(seen.has(url)) return
-    seen.add(url)
-    out.push({ meaning: (meaning || '').trim(), url })
-  }
-  const t = (text || '').trim()
-  if(!t) return out
-
-  // 1) 优先尝试 JSON
-  if(t.startsWith('[') || t.startsWith('{')){
-    try{
-      const j = JSON.parse(t)
-      if(Array.isArray(j)){
-        j.forEach(item => {
-          if(typeof item === 'string'){ add('', item) }
-          else if(item && typeof item === 'object'){
-            add(item.meaning || item.name || item.title || item.desc || item.alt || '', item.url || item.src || item.image || item.img || item.link || '')
-          }
-        })
-      } else if(j && typeof j === 'object'){
-        Object.keys(j).forEach(k => {
-          const v = j[k]
-          if(Array.isArray(v)){
-            v.forEach(item => {
-              if(typeof item === 'string') add('', item)
-              else if(item && typeof item === 'object') add(item.meaning || item.name || item.title || item.desc || item.alt || '', item.url || item.src || item.image || item.img || item.link || '')
-            })
-          } else if(typeof v === 'string') add(k, v)
-        })
-      }
-      if(out.length) return out
-    }catch(e){}
-  }
-
-  // 2) 按行提取：每行里的链接 + 剩余文本当作含义
-  const urlRe = /(?:https?:\/\/|data:image\/[a-z0-9.+-]+;base64,|blob:)[^\s"'<>()（）【】\[\],，;；]+/gi
-  const lines = t.split(/\r?\n/)
-  lines.forEach(raw => {
-    const line = raw.trim()
-    if(!line) return
-    const found = []
-    let m
-    while((m = urlRe.exec(line)) !== null){ found.push(m[0].replace(/[,，;；。]+$/,'')) }
-    if(!found.length) return
-    let meaningPart = line
-    found.forEach(u => { meaningPart = meaningPart.split(u).join(' ') })
-    meaningPart = meaningPart.replace(/[：:=\-\s,，;；|｜"'【】\[\]]+/g, ' ').trim()
-    found.forEach((u, idx) => { add(idx === 0 ? meaningPart : '', u) })
-  })
-
-  // 3) 没含义的自动补名称
-  out.forEach(x => { if(!x.meaning) x.meaning = stickerStemOf(x.url, '') })
-  return out
+let stickers=readStickers()
+const stickerWrites=new Set()
+function openStickerPanel(send){
+  if(!window.StickerPanel||!window.StickerLibrary||!window.StickerImport)return alert('表情包加载失败，请刷新页面')
+  const key=store._realKey('stickers'),groupKey=store._realKey('stickerEmptyGroups')
+  const epoch=_memoryScopeEpoch,cid=activeCharId
+  const valid=()=>epoch===_memoryScopeEpoch&&key===store._realKey('stickers')&&cid===activeCharId
+  if(stickerWrites.has(key))return alert('正在保存表情，请稍后再打开')
+  showModal('表情包',(mb,close)=>StickerPanel.mount(mb,close,{
+    valid,read:()=>stickers,send,confirm:showNiceConfirm,notify:message=>alert(message),
+    empty:()=>{const a=store.getRaw(groupKey,[]);return Array.isArray(a)?a.filter(g=>typeof g==='string'&&g):[]},
+    async save(before,next,empty){
+      if(!valid()||before!==stickers||stickerWrites.has(key))return false
+      stickerWrites.add(key)
+      try{
+        // Both keys belong to the original slot. Publish only after transaction completion.
+        await dataDB.set(key,next,{key:groupKey,value:empty})
+        store.cache[key]=next
+        store.cache[groupKey]=empty
+        if(key===store._realKey('stickers'))stickers=next
+        return valid()
+      }finally{stickerWrites.delete(key)}
+    }
+  }))
 }
 
 // ===== 锁屏照片墙 =====
@@ -3229,7 +3165,7 @@ function boundedMemoryText(text, bytes=6000){
 // 智能清洗记忆片段（保留动作与心理描写，过滤系统标签和多余空白）
 function formatMemorySnippet(text, maxLen = 60) {
   if (!text) return '';
-  let s = String(text)
+  let s = (globalThis.StickerLibrary?.brief(text)??String(text))
     .replace(/（系统指令[：:][^）]+）/g, '')
     .replace(/\(系统指令[：:][^)]+\)/g, '')
     .replace(/\[系统提示[^\]]+\]/g, '')
@@ -4993,7 +4929,7 @@ function _mdInline(s){
 // 联系人列表/直播间私信等预览位：剥掉状态栏标签、HTML、占位符，只留可读文字
 function _chatPreview(raw, maxLen){
   if(!raw) return ''
-  let t = String(raw)
+  let t = (globalThis.StickerLibrary?.brief(raw)??String(raw))
     .replace(/<(?:status|ztl|plot|StatusBar|novel_status)\b[^>]*>[\s\S]*?<\/(?:status|ztl|plot|StatusBar|novel_status)>/gi, '〔状态〕')
     .replace(/<UpdateVariable\b[\s\S]*?<\/UpdateVariable>/gi, '')
     .replace(/<Analysis\b[\s\S]*?<\/Analysis>/gi, '')
@@ -5546,8 +5482,8 @@ ${store.get('autoImageEnabled',false)
    - 退还转账：在回复中单独一行写 [退转账]
    每笔转账只处理一次，[收转账]或[退转账]必须单独占一行。没有待处理的转账时不要写这些。
 8. 【表情包】你手机里存了表情包，用 [sticker:含义] 格式发送，含义必须从你的表情包列表里原样选一个。
-示范：[sticker:推眼镜]  [sticker:好的]
-可以单独一行发，也可以混在文字里：你说什么呢[sticker:推眼镜]
+示范：[sticker:蓝莓团子·嘿嘿]  [sticker:蜜桃软兔·抱抱]
+可以单独一行发，也可以混在文字里：你说什么呢[sticker:蓝莓团子·嘿嘿]
 - 只能用列表里有的含义，不许编造不存在的含义
 - 不要演"翻找表情包/没有表情包"的戏，要发就直接发
 - 吐槽、撒娇、敷衍、搞笑、生气时适合甩一个
@@ -5763,7 +5699,8 @@ ${_fillCharUser(card.template||'',c)}
   
   // === 把易变的时间/通话/间隔信息挂到最后一条 user 消息前（不进 system，保持前缀稳定）===
   const _now = new Date()
-  let _extra = liveCtx(c)+`${stickers.length ? '\n[你的表情包列表：'+stickers.map(s=>s.meaning).join('、')+']' : ''}\n[禁止使用emoji符号]`
+  hist.forEach(m=>{if(typeof m.content==='string')m.content=StickerLibrary.brief(m.content)})
+  let _extra = liveCtx(c)+StickerLibrary.prompt(stickers)+'\n[禁止使用emoji符号]'
   const _recentMsgs = getMsgs(c.id).slice(-30)
   for(let i=_recentMsgs.length-1;i>=0;i--){
     const rm = _recentMsgs[i]
@@ -11277,9 +11214,9 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       if(m.isSystem) {
         return { role: 'user', content: `[系统事件通知] ${m.text||''}` };
       }
-      const q = m.quote ? `（引用了${m.quote.name}的话："${m.quote.text}"）\n` : '';
+      const q = m.quote ? `（引用了${m.quote.name}的话："${window.StickerLibrary?.brief(m.quote.text)??m.quote.text}"）\n` : '';
       // 替AI净化视角：把一大串带链接的代码，翻译成纯净的动作描述
-      let cleanText = (m.text||'').replace(/[(（]([^:：()]+)[:：](?:https?:\/\/|data:)[^()]+[)）]/g, '[发了一个表情包：$1]');
+      let cleanText = window.StickerLibrary?.brief(m.text) ?? (m.text||'');
       // 历史消息剥离 <status> 块，避免浪费上下文
       cleanText = cleanText
         .replace(/<(?:status|ztl|plot|StatusBar|novel_status)\b[^>]*>[\s\S]*?<\/(?:status|ztl|plot|StatusBar|novel_status)>/gi, '')
@@ -11294,6 +11231,8 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     });
 
     let userMsgStr = Array.isArray(userTexts) ? userTexts.join('\n') : userTexts;
+    userMsgStr=window.StickerLibrary?.brief(userMsgStr)??userMsgStr;
+    const stickerMenu=window.StickerLibrary ? window.StickerLibrary.prompt(stickers) : '';
     const checkup = !c.offlineMode && userMsgStr && !userMsgStr.startsWith('（系统指令：')
       ? _recentCheckup(requestOptions.continuityHistory ?? chatMessages) : null;
     
@@ -11358,7 +11297,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       _boundJb.forEach(b=>{const _t=_stylePromptText(b,c);if(_t)_jbText+='\n\n'+_t})
     }
     const memoryQuery=(userMsgStr||'').replace(/（系统指令[：:][^）]*）/g,'').trim()
-      || _allHistMsgs.filter(m=>!m.isSystem&&!m.isCard&&!m._isCard).slice(-3).map(m=>m.text||'').join(' ');
+      || _allHistMsgs.filter(m=>!m.isSystem&&!m.isCard&&!m._isCard).slice(-3).map(m=>window.StickerLibrary?.brief(m.text)??(m.text||'')).join(' ');
     const _imgMsg = requestOptions.userMessages
       ? requestOptions.userMessages.find(m=>m.image)
       : chatMessages.find(m=>m.from==='u'&&!m.replied&&m.image);
@@ -11440,7 +11379,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     const advancePrompt = requestOptions.advance
       ? '【系统续写指令】请基于当前保留的对话历史继续角色的下一段回应，承接用户已经表达的内容与当前情境。推进按钮仅请求续写，不代表用户的新发言，也不表示用户沉默、未回复、不理睬或已经离开；不得据此假定时间流逝。仅以保留的历史为依据。'
       : '';
-    const _uText = (advancePrompt || userMsgStr || (_chatImgB64 ? '（用户发送了一张图片）' : '')) + _promptAdd + forcedTag + _jbText + liveCtx(c) + memoryContext + (checkup ? _checkupReplyPrompt(checkup) : '');
+    const _uText = (advancePrompt || userMsgStr || (_chatImgB64 ? '（用户发送了一张图片）' : '')) + _promptAdd + forcedTag + _jbText + liveCtx(c) + (_cardHit ? '' : stickerMenu) + memoryContext + (checkup ? _checkupReplyPrompt(checkup) : '');
     if(!requestOptions.advance && (_avB64 || _charAvUrl || _chatImgB64)){
       const _parts = [];
       if(_charAvUrl){
@@ -14077,8 +14016,7 @@ txt = '\u2063BLMX_RENDERED\u2063';
             }
           }
 
-          let textWithoutStickers = (txt || '').replace(/\[sticker[:：]\s*[^\]]+?\s*\]/gi, '').replace(/[(（][^:：()]+[:：](?:https?:\/\/|data:)[^()]+[)）]/g, '').replace(/<bqb\b[^>]*>[\s\S]*?<\/bqb>/gi, '').replace(/<bqb\b[^>]*\/>/gi, '').trim();
-          let isOnlySticker = textWithoutStickers === '';
+          let isOnlySticker=StickerLibrary.only((txt||'').replace(/<bqb\b[^>]*>[\s\S]*?<\/bqb>/gi,'').replace(/<bqb\b[^>]*\/>/gi,''));
           const _isCardOnly = /^\s*(\u2063(?:CHATCARD|MIPHONE|CNSTATUS|FORUMPOST|GAMETXT|BRKGAME|MEDIA)\d+\u2063\s*)+$/.test(txt);
           // 先处理 <bqb> 标签（在 escHtml 之前），转成好看的表情占位符
           // 兜底清理可能泄漏的心声标签
@@ -14087,12 +14025,7 @@ txt = '\u2063BLMX_RENDERED\u2063';
               const label = desc.trim().replace(/\.[a-z]{2,4}$/i, '').replace(/[a-z0-9]{5,}$/i, '').trim() || '表情';
               return `\u2063BQB:${label}\u2063`;
           }).replace(/<bqb\b[^>]*\/>/gi, '\u2063BQB:表情\u2063');
-          let parsedText = _restoreMediaTags((isU ? escHtml(_bqbProcessed) : _safeInlineHtml(_mdInline(_bqbProcessed))).replace(/\[sticker[:：]\s*([^\]]+?)\s*\]/gi, (_m, meaning) => {
-              const _hit = stickers.find(s => s.meaning === meaning.trim());
-              return _hit ? `(${_hit.meaning}:${_hit.url})` : '';
-          }).replace(/[(（]([^:：()]+)[:：]((?:https?:\/\/|data:)[^()]+)[)）]/g, (match, meaning, url) => {
-              return `<img src="${url}" style="max-width:96px; max-height:96px; width:auto; height:auto; border-radius:8px; object-fit:contain; background:transparent; display:block; margin:2px 0;">`;
-          }).replace(/\u2063BQB:(.*?)\u2063/g, (m, label) => {
+          let parsedText = _restoreMediaTags(StickerLibrary.render(_bqbProcessed,stickers,t=>isU?escHtml(t):_safeInlineHtml(_mdInline(t))).replace(/\u2063BQB:(.*?)\u2063/g, (m, label) => {
               return `<div style="display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:12px;background:${n?'rgba(255,255,255,.06)':'rgba(232,160,180,.08)'};border:1px dashed ${n?'rgba(200,180,220,.15)':'rgba(232,160,180,.2)'};margin:2px 0"><span style="font-size:22px">😸</span><span style="font-size:12px;color:${n?'#c0b0c8':'#8a7a7a'};font-style:italic">${label}</span></div>`;
           }));
 
@@ -16129,6 +16062,9 @@ ${ctxMsgs}
       
   lines.forEach((line, index)=>{
   const isLast = index === lines.length - 1;
+  if(!_isHtmlCard&&!_hasChatCard)line=line.replace(/\[sticker[:：]\s*([^\]]+?)\s*\]/gi,(raw,key)=>{
+    const hit=StickerLibrary.lookup(stickers,key);return hit?StickerLibrary.code(hit):raw
+  })
   newArr.push({from:'c',text:line,time:timeStr, thoughts: isLast ? thoughts : '', mode: c.offlineMode?'offline':'online'});
   if(isLast) recordChatState(c,newArr.at(-1),aiRes.state);
   // 不要动态追加，等 render('chat') 统一渲染
@@ -16169,15 +16105,10 @@ ${ctxMsgs}
   const replyBtn=$('#_creply')
 
   const appendUserBubble=(text,timeStr)=>{
-    let textWithoutStickers = text.replace(/\[sticker[:：]\s*[^\]]+?\s*\]/gi, '').replace(/[(（][^:：()]+[:：](?:https?:\/\/|data:)[^()]+[)）]/g, '').trim();
-    let isOnlySticker = textWithoutStickers === '';
-
-    let parsedText = escHtml(text).replace(/[(（]([^:：()]+)[:：]((?:https?:\/\/|data:)[^()]+)[)）]/g, (match, meaning, url) => {
-    return `<img src="${url}" style="max-width:96px; max-height:96px; width:auto; height:auto; border-radius:8px; object-fit:contain; background:transparent; display:block; margin:2px 0;">`;
-})
-// 🌟 新增：支持 Markdown 加粗和斜体动作描写
-.replace(/\*\*(.*?)\*\*/g, '<strong style="color:var(--rose-d);font-weight:600">$1</strong>')
-.replace(/\*(.*?)\*/g, '<em style="opacity:0.8;font-style:italic">$1</em>');
+    const isOnlySticker=StickerLibrary.only(text)
+    const parsedText=StickerLibrary.render(text,stickers,t=>escHtml(t)
+      .replace(/\*\*(.*?)\*\*/g, '<strong style="color:var(--rose-d);font-weight:600">$1</strong>')
+      .replace(/\*(.*?)\*/g, '<em style="opacity:0.8;font-style:italic">$1</em>'))
 
 const bubbleVisual=getBubbleStyle(true,n)
 const bubbleStyle=_textBubbleStyle(true,bubbleVisual,!!c.offlineMode,isOnlySticker)
@@ -16347,12 +16278,8 @@ const bubbleStyle=_textBubbleStyle(true,bubbleVisual,!!c.offlineMode,isOnlyStick
       setTimeout(()=>render('chat'),0);
       return;
   }else{
-      let textWithoutStickers = text.replace(/\[sticker[:：]\s*[^\]]+?\s*\]/gi, '').replace(/[(（][^:：()]+[:：](?:https?:\/\/|data:)[^()]+[)）]/g, '').trim();
-      let isOnlySticker = textWithoutStickers === '';
-
-      let parsedText = _safeInlineHtml(text).replace(/[(（]([^:：()]+)[:：]((?:https?:\/\/|data:)[^()]+)[)）]/g, (match, meaning, url) => {
-          return `<img src="${url}" style="max-width:96px; max-height:96px; width:auto; height:auto; border-radius:8px; object-fit:contain; background:transparent; display:block; margin:2px 0;">`;
-      });
+      const isOnlySticker=StickerLibrary.only(text)
+      const parsedText=StickerLibrary.render(text,stickers,_safeInlineHtml)
 
       let bubbleStyle = isOnlySticker 
           ? `padding:0; background:transparent; border:none;` 
@@ -16859,8 +16786,8 @@ if(typing.parentElement) typing.remove()
       // === [sticker:含义] → (含义:URL) 自动匹配，文字和表情包拆成两个气泡 ===
       const _stkParts = []
       line = line.replace(/\[sticker[:：]\s*([^\]]+?)\s*\]/gi, (_m, meaning) => {
-        const hit = stickers.find(s => s.meaning === meaning.trim())
-        if(hit) _stkParts.push(`(${hit.meaning}:${hit.url})`)
+        const hit=StickerLibrary.lookup(stickers,meaning)
+        if(hit)_stkParts.push(StickerLibrary.code(hit))
         return ''
       })
       const _txtPart = line.trim()
@@ -16873,7 +16800,7 @@ if(typing.parentElement) typing.remove()
     // Consolidate this turn's voice lines before synthesis, keeping text and cards first.
     const voiceLines=processedLines.filter(item=>item.doTts)
     if(!voiceLines.length&&!c.offlineMode&&ttsApi.autoVoice===true&&store.get('autoVoiceEnabled',true)===true){
-      const candidates=processedLines.filter(item=>item.from==='c'&&!item.text.startsWith('[')&&!/^\([^)]*https?:\/\//.test(item.text)&&!item._recallAfter&&!item.musicCard&&!item.dateInvite)
+      const candidates=processedLines.filter(item=>item.from==='c'&&!item.text.startsWith('[')&&!/^[（(][^:：()]+[:：](?:https?:\/\/|data:|blob:)/i.test(item.text)&&!item._recallAfter&&!item.musicCard&&!item.dateInvite)
       // Preserve the chance of at least one success from the original per-line 20% trials.
       if(candidates.length&&Math.random()<1-0.8**candidates.length){
         const lastText=candidates[candidates.length-1]
@@ -18543,321 +18470,13 @@ ${recentMsgs}
 
 
       case 'sticker':{
-        showModal('表情包',(mb,close)=>{
-          const _n2=isN();
-          let _stkSelMode=false;
-          const renderStickers = () => {
-            const isKaomoji=_stkPanelTab==='kaomoji';
-            const isEmoji=_stkPanelTab==='emoji';
-            const isMine=_stkPanelTab==='mine';
-            const tabStyle=(active)=>`padding:10px 14px;font-size:12px;cursor:pointer;letter-spacing:1px;border-bottom:2px solid ${active?'var(--rose-d)':'transparent'};color:${active?(_n2?'#f0e0f0':'var(--rose-d)'):(_n2?'#a898b8':'var(--ink-l)')};transition:all .2s;flex-shrink:0;font-weight:${active?'600':'400'}`;
-            const catData=isKaomoji?BUILTIN_KAOMOJI:BUILTIN_EMOJI;
-            const cats=isKaomoji?Object.keys(BUILTIN_KAOMOJI):isEmoji?Object.keys(BUILTIN_EMOJI):[];
-            if(isKaomoji&&!BUILTIN_KAOMOJI[_stkPanelCat])_stkPanelCat=cats[0]||'卖萌';
-            if(isEmoji&&!BUILTIN_EMOJI[_stkPanelCat])_stkPanelCat=cats[0]||'常用';
-
-            let gridHtml='';
-
-            // === 分组计算（我的表情包按 group 聚合，未分组归入「未分组」）===
-            const _grpMap = new Map();
-            stickers.forEach((s,i)=>{
-              const g = (s.group && String(s.group).trim()) || '未分组';
-              if(!_grpMap.has(g)) _grpMap.set(g, []);
-              _grpMap.get(g).push({s, i});
-            });
-            const _stkGroups = [..._grpMap.entries()];
-            if(isKaomoji){
-              gridHtml=(catData[_stkPanelCat]||[]).map(k=>`<div class="_ek_send" data-code="${escHtml(k)}" style="padding:10px 6px;border-radius:10px;background:${_n2?'rgba(255,255,255,.06)':'rgba(255,255,255,.6)'};cursor:pointer;text-align:center;font-size:13px;color:${_n2?'#e0d0e8':'var(--ink)'};line-height:1.3;transition:transform .1s;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" onmousedown="this.style.transform='scale(.9)'" onmouseup="this.style.transform=''" ontouchstart="this.style.transform='scale(.9)'" ontouchend="this.style.transform=''">${escHtml(k)}</div>`).join('');
-            }else if(isEmoji){
-              gridHtml=(catData[_stkPanelCat]||[]).map(e=>`<div class="_ek_send" data-code="${e}" style="font-size:28px;padding:6px;border-radius:10px;cursor:pointer;text-align:center;transition:transform .1s" onmousedown="this.style.transform='scale(.85)'" onmouseup="this.style.transform=''" ontouchstart="this.style.transform='scale(.85)'" ontouchend="this.style.transform=''">${e}</div>`).join('');
-            }
-
-            mb.innerHTML=`
-              <div style="text-align:center;margin-bottom:10px;font-size:13px;color:${_n2?'#f0e0f0':'var(--rose-d)'};font-weight:500;letter-spacing:1px">我的表情包${stickers.length?' ('+stickers.length+'个 · '+_stkGroups.length+'组)':''}</div>
-
-              ${isMine?`
-                <div style="font-size:11px;color:var(--ink-l);text-align:center;margin-bottom:10px">点击表情直接发送 · 按组管理 · AI也会学习使用这里的表情包</div>
-                ${stickers.length>=1?`<div style="display:flex;gap:8px;margin-bottom:8px">
-                  <div class="btn-sub" id="_stk_selmode" style="flex:1;margin:0;padding:6px;font-size:11px">${_stkSelMode?'退出选择':'批量删除'}</div>
-                  ${_stkSelMode?'<div class="btn-main" id="_stk_delbatch" style="flex:1;margin:0;padding:6px;font-size:11px;background:linear-gradient(135deg,#e88,#d66)">删除选中</div>':''}
-                  <div class="btn-sub" id="_stk_autogroup" style="flex:1;margin:0;padding:6px;font-size:11px">智能分组</div>
-                  <div class="btn-sub" id="_stk_clearall" style="flex:1;margin:0;padding:6px;font-size:11px;color:#d06060">清空全部</div>
-                </div>`:''}
-                <div style="max-height:250px;overflow-y:auto;margin-bottom:12px" id="_sticker_list">
-                  ${stickers.length ? _stkGroups.map(([gname,items])=>`
-                    <div style="display:flex;align-items:center;gap:6px;margin:12px 2px 6px">
-                      <div style="flex:1;font-size:11px;font-weight:600;letter-spacing:1px;color:${_n2?'#e8d8e8':'var(--rose-d)'}">${escHtml(gname)}</div>
-                      <div style="font-size:10px;color:${_n2?'#a898b8':'var(--ink-l)'}">${items.length} 个</div>
-                    </div>
-                    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px">
-                      ${items.map(({s,i})=>`
-                        <div style="position:relative;background:${_n2?'rgba(255,255,255,.06)':'rgba(0,0,0,0.03)'};border-radius:12px;padding:4px;text-align:center">
-                          <img class="_stk_send" data-code="(${s.meaning.replace(/[()（）:：]/g,'')}:${s.url})" src="${s.url}"
- style="width:100%;height:80px;object-fit:contain;cursor:pointer;border-radius:8px">
-                          <div style="font-size:10px;color:${_n2?'#d0c0d8':'var(--ink)'};margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(s.meaning)}</div>
-                          ${_stkSelMode?`<input type="checkbox" class="_stk_cb" data-i="${i}" style="position:absolute;top:4px;left:4px;width:18px;height:18px;accent-color:var(--rose)">`:`<div class="_stk_del" data-i="${i}" style="position:absolute;top:4px;right:4px;width:20px;height:20px;background:rgba(0,0,0,0.5);color:#fff;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:10px">✕</div>`}
-                        </div>
-                      `).join('')}
-                    </div>
-                  `).join('') : '<div style="text-align:center;padding:20px;font-size:12px;color:var(--ink-l)">还没有表情包<br>用下面的方式导入吧！</div>'}
-                </div>
-                <div style="display:flex;gap:8px;margin-top:10px">
-                  <div class="btn-main" id="_stk_import_img" style="flex:1;margin:0;padding:8px;font-size:12px">导入图片</div>
-                  <div class="btn-sub" id="_stk_import_txt" style="flex:1;margin:0;padding:8px;font-size:12px">导入文本</div>
-                  <div class="btn-main" id="_stk_import_json" style="flex:1;margin:0;padding:8px;font-size:12px">导入 JSON</div>
-                </div>
-                <div class="btn-sub" id="_stk_export_json" style="width:100%;margin-top:6px;padding:8px;font-size:12px">导出 JSON</div>
-                <div class="card" style="margin-top:10px">
-                  <div class="card-t">链接批量导入（整组归为一组）</div>
-                  <input class="inp" id="_stk_grp" placeholder="组名（留空自动按链接识别分组）" style="margin-bottom:8px;padding:8px 10px;border-radius:10px;background:${_n2?'rgba(255,255,255,.08)':'rgba(255,255,255,.7)'};border:1px solid ${_n2?'rgba(200,180,220,.15)':'rgba(232,160,180,.2)'}">
-                  <textarea class="tarea" id="_stk_bulk" rows="2" placeholder="格式：(含义:图片链接)&#10;支持一次性粘贴多个"></textarea>
-                  <div class="btn-sub" id="_stk_add" style="margin-top:8px;padding:8px;font-size:12px">提取并添加</div>
-                </div>
-              `:''}
-            `;
-
-            // === 标签页切换 ===
-            mb.querySelectorAll('._stktab').forEach(el=>{
-              el.onclick=()=>{_stkPanelTab=el.dataset.tab;renderStickers();}
-            });
-            // === 分类切换 ===
-            mb.querySelectorAll('._stkcat').forEach(el=>{
-              el.onclick=()=>{_stkPanelCat=el.dataset.cat;renderStickers();}
-            });
-            // === 颜文字/Emoji 插入到输入框 ===
-            const ekInp=mb.querySelector('#_ek_inp');
-            mb.querySelectorAll('._ek_send').forEach(el=>{
-              el.onclick=(ev)=>{
-                ev.stopPropagation();
-                if(!ekInp)return;
-                const code=el.dataset.code;
-                const start=ekInp.selectionStart||ekInp.value.length;
-                const end=ekInp.selectionEnd||ekInp.value.length;
-                ekInp.value=ekInp.value.slice(0,start)+code+ekInp.value.slice(end);
-                ekInp.focus();
-                const pos=start+code.length;
-                ekInp.selectionStart=ekInp.selectionEnd=pos;
-                ekInp.style.height='auto';
-                ekInp.style.height=Math.min(ekInp.scrollHeight,60)+'px';
-              }
-            });
-            // === 输入框发送按钮 ===
-            const ekSendBtn=mb.querySelector('#_ek_sendbtn');
-            if(ekSendBtn&&ekInp){
-              ekSendBtn.onclick=()=>{
-                const text=ekInp.value.trim();
-                if(!text)return;
-                close();
-                const timeStr=ftime(now());
-                const arr=getMsgs();
-                arr.push({from:'u',text:text,time:timeStr,replied:false});
-                saveMsgs(activeCharId,arr);
-                appendUserBubble(text,timeStr);
-              };
-              ekInp.onkeydown=(ev)=>{
-                if(ev.key==='Enter'&&!ev.shiftKey){ev.preventDefault();ekSendBtn.click();}
-              };
-            }
-            
-            // === 图片表情包发送 ===
-            mb.querySelectorAll('._stk_send').forEach(el => {
-              el.onclick = () => {
-                close();
-                const code = el.dataset.code;
-                const timeStr = ftime(now());
-                const arr = getMsgs();
-                arr.push({from:'u', text:code, time:timeStr, replied:false});
-                saveMsgs(activeCharId, arr);
-                appendUserBubble(code, timeStr);
-              }
-            });
-            // === 删除 ===
-            mb.querySelectorAll('._stk_del').forEach(el => {
-              el.onclick = () => {
-                if(confirm('删除这个表情包？')){
-                  stickers.splice(+el.dataset.i, 1);
-                  saveStickers(); renderStickers();
-                }
-              }
-            });
-            // === 批量管理 ===
-            const _selModeBtn=mb.querySelector('#_stk_selmode');
-            if(_selModeBtn) _selModeBtn.onclick=()=>{_stkSelMode=!_stkSelMode;renderStickers();};
-            const _clearAllBtn=mb.querySelector('#_stk_clearall');
-            if(_clearAllBtn) _clearAllBtn.onclick=()=>{
-              if(confirm('确定清空全部 '+stickers.length+' 个表情包？不可恢复！')){
-                stickers.length=0;saveStickers();_stkSelMode=false;renderStickers();
-              }
-            };
-            const _delBatchBtn=mb.querySelector('#_stk_delbatch');
-            if(_delBatchBtn) _delBatchBtn.onclick=()=>{
-              const cbs=[...mb.querySelectorAll('._stk_cb:checked')];
-              if(!cbs.length){alert('请先勾选要删除的表情包');return;}
-              if(confirm('确定删除选中的 '+cbs.length+' 个表情包？')){
-                const idxs=cbs.map(c=>+c.dataset.i).sort((a,b)=>b-a);
-                idxs.forEach(i=>stickers.splice(i,1));
-                saveStickers();_stkSelMode=false;renderStickers();
-              }
-            };
-            // === JSON 导入 ===
-            const jsonImportBtn = mb.querySelector('#_stk_import_json');
-            if(jsonImportBtn) jsonImportBtn.onclick = () => {
-              const inp = document.createElement('input');
-              inp.type = 'file';
-              inp.accept = '.json';
-              inp.onchange = async (e) => {
-                const f = e.target.files[0];
-                if(!f) return;
-                try {
-                  const data = JSON.parse(await f.text());
-                  let imported = 0;
-                  // 支持多种 JSON 格式
-                  let arr = [];
-                  if(Array.isArray(data)) arr = data;
-                  else if(data.stickers && Array.isArray(data.stickers)) arr = data.stickers;
-                  else if(data.emoticons && Array.isArray(data.emoticons)) arr = data.emoticons;
-                  else if(data.emojis && Array.isArray(data.emojis)) arr = data.emojis;
-                  else if(typeof data === 'object') {
-                    // 支持 { "含义": "url", ... } 格式
-                    Object.keys(data).forEach(k => {
-                      if(typeof data[k] === 'string' && /^(https?:\/\/|data:|blob:)/i.test(data[k])) {
-                        arr.push({meaning: k, url: data[k]});
-                      }
-                    });
-                  }
-                  arr.forEach(item => {
-                    const m = item.meaning || item.name || item.desc || item.title || item.alt || '';
-                    const u = item.url || item.src || item.image || item.img || '';
-                    if(m && u && !stickers.find(s => s.url === u)) {
-                      stickers.push({meaning: String(m).slice(0,30), url: String(u), group: (item.group || item.category || '')});
-                      imported++;
-                    }
-                  });
-                  if(imported > 0) {
-                    saveStickers();
-                    renderStickers();
-                    alert('成功导入 ' + imported + ' 个表情包！');
-                  } else {
-                    alert('未识别到有效的表情包数据。\n\n支持的 JSON 格式：\n· [{meaning:"名称", url:"链接"}, ...]\n· {stickers: [...]}\n· {"名称": "链接", ...}');
-                  }
-                } catch(err) {
-                  alert('JSON 解析失败：' + err.message);
-                }
-              };
-              inp.click();
-            };
-            // === JSON 导出 ===
-            const jsonExportBtn = mb.querySelector('#_stk_export_json');
-            if(jsonExportBtn) jsonExportBtn.onclick = () => {
-              if(!stickers.length){ alert('还没有表情包可导出'); return; }
-              const json = JSON.stringify({stickers: stickers}, null, 2);
-              const blob = new Blob([json], {type: 'application/json'});
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url;
-              a.download = 'stickers_' + Date.now() + '.json';
-              a.click();
-              URL.revokeObjectURL(url);
-            };
-            // === 智能分组 ===
-            const autoGroupBtn = mb.querySelector('#_stk_autogroup');
-            if(autoGroupBtn) autoGroupBtn.onclick = () => { autoGroupStickers(); renderStickers(); };
-            // === 导入图片文件（每个文件自成一包，组名=文件名） ===
-            const imgImportBtn = mb.querySelector('#_stk_import_img');
-            if(imgImportBtn) imgImportBtn.onclick = () => {
-              const inp = document.createElement('input');
-              inp.type = 'file';
-              inp.accept = 'image/*';
-              inp.multiple = true;
-              inp.onchange = async (e) => {
-                const files = [...e.target.files];
-                if(!files.length) return;
-                let count = 0;
-                for(const f of files){
-                  try{
-                    const dataUrl = await new Promise((res, rej) => {
-                      const r = new FileReader();
-                      r.onload = () => res(r.result);
-                      r.onerror = rej;
-                      r.readAsDataURL(f);
-                    });
-                    let finalUrl = dataUrl;
-                    // 非动图且过大时压缩，避免撑爆存储
-                    if(!(f.type||'').includes('gif') && f.size > 1.2*1024*1024){
-                      try{
-                        const img = new Image();
-                        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = dataUrl });
-                        const cvs = document.createElement('canvas');
-                        const scale = Math.min(360/img.width, 360/img.height, 1);
-                        cvs.width = Math.max(1, Math.round(img.width*scale));
-                        cvs.height = Math.max(1, Math.round(img.height*scale));
-                        cvs.getContext('2d').drawImage(img, 0, 0, cvs.width, cvs.height);
-                        const blob = await new Promise(res => cvs.toBlob(res, 'image/jpeg', 0.7));
-                        finalUrl = await new Promise((res) => { const r2 = new FileReader(); r2.onload = () => res(r2.result); r2.readAsDataURL(blob); });
-                      }catch(ce){ finalUrl = dataUrl; }
-                    }
-                    const stem = f.name.replace(/\.[a-z0-9]{2,5}$/i, '').trim() || '新表情';
-                    const meaning = stem.replace(/[\d_\-.\s]+$/,'').trim() || stem;
-                    if(!stickers.find(s => s.url === finalUrl)){
-                      stickers.push({meaning: meaning.slice(0,30), url: finalUrl, group: stem.slice(0,30)});
-                      count++;
-                    }
-                  }catch(err){ console.error('表情包文件导入失败:', err); }
-                }
-                if(count > 0){ saveStickers(); renderStickers(); alert('成功导入 ' + count + ' 个表情包（每个文件一组）！'); }
-                else alert('导入失败，请重试或换图片');
-              };
-              inp.click();
-            };
-            // === 文本批量导入（一组链接 = 一组表情包，解析极宽松） ===
-            const doBulkImport = (text, groupName) => {
-              const txt = (text || '').trim();
-              if(!txt){ alert('请先粘贴内容或选择文本文件'); return; }
-              const matched = parseStickerBulk(txt);
-              if(!matched.length){ alert('没识别到图片链接。支持：含义:链接 / 纯链接 / JSON，链接可为 http、data、blob'); return; }
-              let count = 0;
-              matched.forEach(({meaning:m2, url:u2}) => {
-                if(stickers.find(s => s.url === u2)) return;
-                let g = groupName;
-                if(!g){
-                  g = stickerStemOf(u2, m2);
-                  const same = matched.filter(x => stickerStemOf(x.url, x.meaning) === g);
-                  if(same.length < 2) g = '新表情';
-                }
-                stickers.push({meaning: (m2 || stickerStemOf(u2, '')).slice(0,30), url: u2, group: g.slice(0,30)});
-                count++;
-              });
-              if(count > 0) { saveStickers(); renderStickers(); alert('成功导入 ' + count + ' 个表情包' + (groupName ? '，归入「'+groupName+'」组' : '，已按链接自动分组') + '！'); }
-              else alert('这些表情包已存在，未重复导入');
-            };
-            const bulkAddBtn = mb.querySelector('#_stk_add');
-            if(bulkAddBtn) bulkAddBtn.onclick = () => {
-              const txt = mb.querySelector('#_stk_bulk').value.trim();
-              const grpInp = mb.querySelector('#_stk_grp');
-              doBulkImport(txt, grpInp ? grpInp.value.trim() : '');
-            };
-            // === 导入文本文件（txt / md / csv / json 等，内容按宽松格式解析） ===
-            const txtImportBtn = mb.querySelector('#_stk_import_txt');
-            if(txtImportBtn) txtImportBtn.onclick = () => {
-              const inp = document.createElement('input');
-              inp.type = 'file';
-              inp.accept = '.txt,.json,.md,.csv,.log,text/plain,application/json';
-              inp.onchange = async (e) => {
-                const f = e.target.files[0];
-                if(!f) return;
-                try{
-                  const content = await f.text();
-                  const grpInp = mb.querySelector('#_stk_grp');
-                  const stem = f.name.replace(/\.[a-z0-9]{2,5}$/i, '').trim();
-                  doBulkImport(content, grpInp && grpInp.value.trim() ? grpInp.value.trim() : stem);
-                }catch(err){ alert('读取文件失败：' + err.message); }
-              };
-              inp.click();
-            };
-          };
-          renderStickers();
-        });
-        break;
+        openStickerPanel(text=>{
+          const time=ftime(now()),arr=getMsgs(c.id)
+          arr.push({from:'u',text,time,ts:Date.now(),replied:false,mode:c.offlineMode?'offline':'online'})
+          saveMsgs(c.id,arr)
+          appendUserBubble(text,time)
+        })
+        break
       }
            case 'location':
         showModal('分享位置',(mb,close)=>{
@@ -23098,8 +22717,9 @@ ${userHint?'用户要求：'+userHint:'自由发挥'}
 需要配置语音API（TTS）才能听到声音
 
 【表情包系统】
-在设置或聊天「+」菜单里管理表情包库
-支持批量导入，角色聊天时会自动发表情包
+聊天「+」→表情包。内置蓝莓团子、蜜桃软兔各 16 张，点图发送。
+点「导入」添加图片、文本、JSON 或链接。可指定组名，JSON 留空保留原组。
+「我的表情」支持分组筛选、批量移动、修改含义及删除。智能分组预览确认后生效。
 
 【记忆系统】
 自动提炼对话为长期记忆摘要 + 关键事件列表
@@ -30610,7 +30230,7 @@ function reloadAllSlotData(){
   wallet=store.get('wallet',{balance:520,transactions:[]})
   normalizeWallet()
   momentsData=store.get('momentsData',[])
-  stickers=store.get('stickers',[])
+  stickers=readStickers()
   lockPhotos=store.get('lockPhotos',[])
   musicList=store.get('musicList',[])
   musicState=store.get('musicState',{idx:-1,playing:false,mode:'list',volume:1})
@@ -33125,6 +32745,7 @@ async function _runAutoMessage(charId,send){
   }finally{request.finish()}
 }
 function _autoMessageContext(c,msgs){
+  if(globalThis.StickerLibrary)msgs=msgs.map(m=>({...m,text:StickerLibrary.brief(m.text)}));
   const history=msgs.slice(-store.get('maxHistoryCount',100)).map(m=>`${m.isSystem?'系统事件':m.from==='u'?'对方':'你'}：${m.text||''}`).join('\n');
   const query=msgs.filter(m=>!m.isSystem).slice(-5).map(m=>m.text||'').join(' ');
   const recalled=searchMemoryByKeyword(c.id,query,5);
@@ -38478,7 +38099,7 @@ if(!diaries || typeof diaries!=='object' || Array.isArray(diaries)){
 wallet=store.get('wallet',{balance:520,transactions:[]})
 normalizeWallet()
 momentsData=store.get('momentsData',[])
-stickers=store.get('stickers',[])
+stickers=readStickers()
 styleBooks=store.get('styleBooks',[])
 fanfics=store.get('fanfics',[])
 globalMemory=store.get('globalMemory',{})

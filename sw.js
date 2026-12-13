@@ -1,4 +1,4 @@
-// Release 20261213-builtin-ui; keep user storage and notification behavior.
+// Release 20261213-pack-1; keep user storage and notification behavior.
 self.addEventListener('install', () => { self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
 
@@ -27,7 +27,7 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   e.respondWith(
     // Revalidate the application document even when the HTTP cache has a fresh old copy.
-    fetch(e.request, e.request.mode === 'navigate' || (new URL(e.request.url).origin === self.location.origin && /\/(desktop-(?:css|widgets|studio)\.js|desktop-widgets\.css|builtin-ui\.(?:js|css)|builtin-art\.js)$/.test(new URL(e.request.url).pathname)) ? { cache: 'no-cache' } : {}).catch(() => new Response('Offline', {
+    fetch(e.request, e.request.mode === 'navigate' || (new URL(e.request.url).origin === self.location.origin && /\/(desktop-(?:css|widgets|studio)\.js|desktop-widgets\.css|builtin-ui\.(?:js|css)|builtin-art\.js|sticker-(?:art|import|library|panel)\.js|sticker-panel\.css)$/.test(new URL(e.request.url).pathname)) ? { cache: 'no-cache' } : {}).catch(() => new Response('Offline', {
       status: 503,
       statusText: 'Offline',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }
