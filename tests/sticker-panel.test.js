@@ -328,7 +328,7 @@ test('sticker panel in the full chat page', { skip, timeout: 90000 }, async t =>
     const expected=w.StickerLibrary.packs.map(p=>p.items.find(s=>s.meaning==='抱抱').url).concat(cat.url,dog.url);
     run(`apiList=[{id:'mock',key:'mock-only',model:'test'}];activeApiId='mock'`);
     let catalog='';w.callLLM=async opt=>{catalog=JSON.stringify(opt.messages);return {ok:true,text:texts.map(k=>'[sticker:'+k+']').join('\n')};};
-    click('#_stk_close');run(`saveMsgs('qa',[{from:'u',text:'在吗',replied:false}]);render('chat')`);click('#_creply');
+    click('#_stk_close');run(`saveMsgs('qa',[{from:'u',text:'把蓝莓团子·抱抱、蜜桃软兔·抱抱、小猫·抱抱、小狗·抱抱这四张表情发给我',replied:false}]);render('chat')`);click('#_creply');
     await until(()=>catalog&&!run('_chatRequestsInFlight.size'),'four sticker replies');
     for(const key of texts)assert.ok(catalog.includes(key),key);
     assert.deepEqual([...w.document.querySelectorAll('#_msglist .ot-sticker-bubble')].map(im=>im.src),Array.from(expected));

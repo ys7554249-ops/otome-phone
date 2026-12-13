@@ -20,7 +20,7 @@
 <script src="./builtin-ui.js?v=20261213-ui-2"></script>
 <script src="./sticker-art.js?v=20261213-pack-1"></script>
 <script src="./sticker-import.js?v=20261213-pack-1"></script>
-<script src="./sticker-library.js?v=20261213-pack-1"></script>
+<script src="./sticker-library.js?v=20261213-choice-1"></script>
 <script src="./sticker-panel.js?v=20261213-pack-1"></script>
 <link rel="stylesheet" href="./sticker-panel.css?v=20261213-pack-1">
 <script>
@@ -5489,7 +5489,7 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
    你刚才翻我朋友圈翻了多久？
    错误示范（全挤一行）：
    不是说发型的事 说别的 丑不丑我自己知道 不用你提醒 你刚才翻我朋友圈翻了多久？
-   像真人一样连发：先说一句→想到什么补一句→再甩个表情包或反问。只发一条的回复 = 不合格！
+   像真人一样连发：先说一句，想到什么再补一句。只发一条的回复 = 不合格！
 3. 【反终结者】每次回复的最后一条消息必须给对方留接话的钩子：反问、吐槽、话说一半、突然转移话题。"嗯""哦""知道了"这种只能出现在第一条，后面必须跟东西。
 4. 经常说半句话，或者话说到一半换个说法。陈述句可以省略句号（像真人打字一样），但【疑问和情绪表达必须带标点】：
    - 问句、反问、疑惑一定加"？"（例："你在干嘛？""真的假的？""凭什么啊？"）
@@ -5515,13 +5515,9 @@ ${store.get('autoImageEnabled',false)
    - 收下转账：在回复中单独一行写 [收转账]
    - 退还转账：在回复中单独一行写 [退转账]
    每笔转账只处理一次，[收转账]或[退转账]必须单独占一行。没有待处理的转账时不要写这些。
-8. 【表情包】你手机里存了表情包，用 [sticker:含义] 格式发送，含义必须从你的表情包列表里原样选一个。
-示范：[sticker:蓝莓团子·嘿嘿]  [sticker:蜜桃软兔·抱抱]
-可以单独一行发，也可以混在文字里：你说什么呢[sticker:蓝莓团子·嘿嘿]
-- 只能用列表里有的含义，不许编造不存在的含义
-- 不要演"翻找表情包/没有表情包"的戏，要发就直接发
-- 吐槽、撒娇、敷衍、搞笑、生气时适合甩一个
-- 你和对方共用同一套表情包，不准说"偷图""盗图"，不准说自己没有表情包
+8. 【表情包】表情可选，不是每轮必发。先考虑对方这句话的意思、语气和你的性格。没有特别合适的图就只回文字。
+- 用 [sticker:完整名称] 表达有用的信息或反应，通常最多一张。名称取自本轮列表；不要照抄上一轮的用法，也不要换另一套同义图刷屏。
+- 对方明确点名某张、要求重发或要求不用表情时，尊重对方。不要演翻找或偷图。
 11.【转发聊天记录功能】你可以把你和朋友/同事/家人的聊天记录截图转发给对方看！格式：
    [forward:标题:发送者1>消息1|发送者2>消息2|发送者1>消息3]
    示例：[forward:和闺蜜的聊天记录:小美>你和那个人怎么样了|我>别提了 烦死|小美>哈哈哈活该|我>你给我闭嘴]
@@ -5548,7 +5544,7 @@ ${store.get('autoImageEnabled',false)
    - 对方拒绝就接受这个结果，别死缠烂打；对方答应就自然地期待起来
 
 绝对不要做的事：
-- 不要使用emoji表情符号（如😊😂❤️），但必须使用你的表情包库里的表情包
+- 不要使用emoji表情符号（如😊😂❤️），表情包仅在合适时使用
 - 不要说"作为AI"、不要讲大道理、不要客服腔。
 - 不要说文绉绉的、莫名其妙的、现实中没人会打出来的话。你永远在用最日常最直白的方式说话，哪怕粗糙、哪怕啰嗦，真实感比优美重要。
 - 回复里不要加角色名标签，直接说话。
@@ -5734,7 +5730,7 @@ ${_fillCharUser(card.template||'',c)}
   // === 把易变的时间/通话/间隔信息挂到最后一条 user 消息前（不进 system，保持前缀稳定）===
   const _now = new Date()
   hist.forEach(m=>{if(typeof m.content==='string')m.content=StickerLibrary.brief(m.content)})
-  let _extra = liveCtx(c)+StickerLibrary.prompt(stickers)+'\n[禁止使用emoji符号]'
+  let _extra = liveCtx(c)+'\n[禁止使用emoji符号]'
   const _recentMsgs = getMsgs(c.id).slice(-30)
   for(let i=_recentMsgs.length-1;i>=0;i--){
     const rm = _recentMsgs[i]
@@ -11266,7 +11262,6 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
 
     let userMsgStr = Array.isArray(userTexts) ? userTexts.join('\n') : userTexts;
     userMsgStr=window.StickerLibrary?.brief(userMsgStr)??userMsgStr;
-    const stickerMenu=window.StickerLibrary ? window.StickerLibrary.prompt(stickers) : '';
     const checkup = !c.offlineMode && userMsgStr && !userMsgStr.startsWith('（系统指令：')
       ? _recentCheckup(requestOptions.continuityHistory ?? chatMessages) : null;
     
@@ -11295,6 +11290,9 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     }
     
     // 只有非卡片模式才附加 forcedTag（小说/微信状态标签）
+    const stickerChoice=!c.offlineMode&&!_cardHit&&window.StickerLibrary
+      ?window.StickerLibrary.forReply(stickers,{userText:userMsgStr,history:chatMessages,advance:requestOptions.advance}):null;
+    const stickerMenu=stickerChoice?.menu||'';
     let forcedTag = "";
     if(!_cardHit){
       if (c.offlineMode) {
@@ -11787,6 +11785,7 @@ text = text.split('\n').map(l => l.trim()).filter(l => l).join('\n');
         }, 1200);
     }
     
+    if(stickerChoice&&!_hasTavernStatus)text=stickerChoice.apply(text);
     return { text: text || '...', thoughts, cardHtml, memoryFacts, state:{mood:newMood,status:newStatus,storyTimeline:newTimeline} };
 };
 
