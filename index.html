@@ -5037,6 +5037,40 @@ function _checkupReplyPrompt(checkup){
   return `\n\n【承接当前对话】前一轮是你本人主动发消息，对方现在在回应你。先接住对方这次的话，结合你刚才整组消息作答。对方用玩笑、反问或只发问号时，也要交代你刚才到底在说什么，再自然转到其他话题。已说过的话需要承认；其中的猜测不自动成为事实。若先前表述越界或不符人设关系，可以按你的性格澄清、解释或收回，要有过渡，不能突然重置话题，也不必继续错误的占有情境。${checkup.opening ? '\n你当时说过：'+checkup.opening : ''}`;
 }
 
+// Whole-reply controls use explicit generation IDs; old saves retain user-delimited turns.
+function _chatReplyActions(messages,events=[]){
+  // Older saves often already link all bubbles of one response to a chat memory event.
+  // Reuse that evidence without rewriting conversations; never infer turns from the minute alone.
+  const legacy=new Map(), replyIds=new Set(messages.filter(m=>m?.from==='c'&&m._memoryId).map(m=>m._memoryId));
+  for(const [i,event] of events.entries()){
+    const ids=event?.messageIds;
+    if(event?.source!=='chat'||!Array.isArray(ids)||!ids.length)continue;
+    const origin={key:'history:'+i,advance:ids.every(id=>replyIds.has(id))};
+    for(const id of ids)if(replyIds.has(id))legacy.set(id,origin);
+  }
+  const actions=new Map();let run=null;
+  for(const [i,m] of messages.entries()){
+    if(!m)continue;
+    if(m.from==='u'&&!m.isSystem){run=null;continue;}
+    if(m.isSystem||m.from!=='c')continue;
+    const card=!!(m.isCard||m._isCard);
+    const origin=legacy.get(m._memoryId);
+    const key=m.replyTurnId||m.autoEventId||origin?.key||(card?run?.key:'')||'';
+    if(!run||key!==run.key){
+      const prior=_regenerationUserTurn(messages,i);
+      const advance=m.replyTurnId?!!m.replyAdvance:!!origin?.advance;
+      run={key,start:i,end:i,advance,button:-1,
+        allowed:!m.isBgInitiated&&!m._checkup&&(advance||prior.users.length>0)};
+    }
+    run.end=i;
+    if(card&&run.button>=0)continue;
+    if(run.button>=0)actions.delete(run.button);
+    run.button=i;
+    actions.set(i,run);
+  }
+  return actions;
+}
+
 function _regenerationUserTurn(messages,roundStart){
   let start=roundStart;
   const users=[];
@@ -11888,6 +11922,9 @@ else{p.style.background=bgNow()}
 })
 
   const msgs=getMsgs()
+  const replyScope=store._realKey(_msgKey(c.id))
+  const replyRounds=list=>_chatReplyActions(list,globalMemory[_memKey(c.id)]?.keyEvents||[])
+  const replyActions=replyRounds(msgs)
   // ★ 关键：区分「从没开始过（key 不存在）」和「用户把消息删光了（key 存在但为空）」
   // 以前只判断 msgs.length===0，导致用户删光后一刷新就被自动开场白重新灌回来，看起来像没删掉。
   const _gi0=(c.currentGreeting||0);
@@ -12036,11 +12073,11 @@ const radius=bubbleVisual.borderRadius
 
       const toolsHtml=!isU?`
   <div style="display:flex;align-items:center;gap:8px;margin-top:4px;white-space:nowrap;">
-    <div class="_readmind" data-idx="${idx}" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">读心</div>
+    ${replyActions.has(idx)&&typeof m.thoughts==='string'&&m.thoughts.trim()?`<div class="_readmind" data-idx="${idx}" title="查看已保存的心声，不调用 API" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">读心</div>`:''}
     <div class="_quoteact" data-name="${escHtml(c.name)}" data-text="${encodeURIComponent(m.text)}" style="font-size:9px;color:var(--ink-l);cursor:pointer;opacity:.8">引用</div>
     <div class="_paiyipai" data-name="${escHtml(c.name)}" style="font-size:9px;color:var(--rose-d);cursor:pointer;opacity:.8">拍一拍</div>
     <div class="_playtts" data-text="${encodeURIComponent(m.text)}" data-tts-text="${encodeURIComponent(chatTtsText(m,c,_msgIsOffline(m)))}" style="cursor:pointer;opacity:.5">${I.play(n?'#c8a8d0':'var(--rose)',13)}</div>
-    <div class="_regen" data-idx="${idx}" style="font-size:9px;color:${n?'#c8a8d0':'var(--rose-d)'};cursor:pointer;opacity:.6">重说</div>
+    ${replyActions.get(idx)?.allowed?`<div class="_regen" data-idx="${idx}" title="重新生成这一轮完整回复，会调用 API" style="font-size:9px;color:${n?'#c8a8d0':'var(--rose-d)'};cursor:pointer;opacity:.6">重说</div>`:''}
     <div class="_msgdel" data-idx="${idx}" style="font-size:9px;color:#c47a7a;cursor:pointer;opacity:.7">删除</div>
   </div>
 `: `<div style="display:flex;justify-content:flex-end;margin-top:4px;gap:12px"><div class="_uedit" data-idx="${idx}" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">编辑</div><div class="_uwithdraw" data-idx="${idx}" style="font-size:9px;color:#c47a7a;cursor:pointer;opacity:.6">撤回</div><div class="_msgdel" data-idx="${idx}" style="font-size:9px;color:#c47a7a;cursor:pointer;opacity:.7">删除</div></div>`;
@@ -15851,18 +15888,15 @@ if(_selectMode){
 }
 
 
-    // 读心按钮(历史消息 + 实时生成)
-    const mindBtn = e.target.closest('._readmind') || e.target.closest('._readmind_tmp');
+    // Reading thoughts is a local operation, even for an empty or stale message.
+    const mindBtn=e.target.closest('._readmind');
     if(mindBtn){
-      let thoughts = '';
-      let msgIdx = -1;
-      if(mindBtn.dataset.idx) {
-        msgIdx = +mindBtn.dataset.idx;
-        thoughts = getMsgs()[msgIdx]?.thoughts || '';
-      }
-      else thoughts = decodeURIComponent(mindBtn.dataset.thoughts || '');
-      
-      if(thoughts){
+      const idx=Number(mindBtn.dataset.idx),list=getMsgs(c.id),saved=list[idx],shown=msgs[idx];
+      if(!Number.isInteger(idx)||!ml.isConnected||activeCharId!==c.id||replyScope!==store._realKey(_msgKey(c.id))||
+         !replyRounds(list).has(idx)||saved?.from!=='c'||
+         !shown||shown.text!==saved.text||shown.thoughts!==saved.thoughts||shown.replyTurnId!==saved.replyTurnId||
+         typeof saved.thoughts!=='string'||!saved.thoughts.trim())return;
+      const thoughts=saved.thoughts.trim();
   showModal('偷听心声',(mb)=>{
     const _n=isN()
     mb.innerHTML=`
@@ -15875,59 +15909,6 @@ if(_selectMode){
       </div>
     `
   })
-      } else {
-        // 没有心声就现场AI生成一个
-        const msgArr = getMsgs();
-        const targetMsg = msgIdx >= 0 ? msgArr[msgIdx] : null;
-        if(!targetMsg || targetMsg.from === 'u') return;
-        
-        // 找到这条消息前后的上下文
-        const ctxStart = Math.max(0, msgIdx - 4);
-        const ctxMsgs = msgArr.slice(ctxStart, msgIdx + 1).map(m => `${m.from==='u'?(P().name||'用户'):c.name}：${m.text}`).join('\n');
-        
-        showModal('偷听心声',(mb)=>{
-  const _n=isN()
-  mb.innerHTML=`
-    <div style="text-align:center;padding:20px 0">
-      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="${_n?'#c8b8e0':'var(--lav)'}" stroke-width="1.5"><path d="M12 21C12 21 4 15 4 9.5C4 5.36 7.36 2 11 2c1.5 0 2.9.5 4 1.36A6.22 6.22 0 0120 9.5C20 15 12 21 12 21z"/></svg>
-      <div style="font-size:14px;color:${_n?'#f0e0f0':'var(--ink)'};margin-top:12px;font-weight:500">${escHtml(c.name)}的内心独白</div>
-    </div>
-    <div id="_mindloading" style="padding:16px;border-radius:16px;background:${_n?'rgba(255,255,255,.08)':'color-mix(in srgb, var(--lav) 18%, transparent)'};border:1px solid ${_n?'rgba(255,255,255,.12)':'color-mix(in srgb, var(--lav) 40%, transparent)'};font-size:13px;color:${_n?'#c0b0d0':'var(--ink-l)'};line-height:1.8;font-style:italic;text-align:center">
-      正在窥探内心...<span style="animation:typing 1.2s infinite">.</span><span style="animation:typing 1.2s .2s infinite">.</span><span style="animation:typing 1.2s .4s infinite">.</span>
-    </div>
-          `;
-          (async()=>{
-            const _cId=(c&&c.id)?c.id:activeCharId
-            const api=getApi()
-            if(!api||!api.key){
-              mb.querySelector('#_mindloading').textContent='（未配置API）'
-              return
-            }
-            const prompt=`你是${c.name}。性格：${(c.personality||'').slice(0,150)}。你和对方的关系：${c.relation||'未知'}。
-最近对话：
-${ctxMsgs}
-
-你刚才说了这句话："${targetMsg.text}"
-请写出你说这句话时，心里真正在想的、绝不会说出口的那句真心话。
-要求：
-- 50字以内，紧扣你的性格
-- 重点写出"表面"和"内心"的反差：嘴上这么说、心里却是另一回事，比如嘴硬心软、口是心非、强装镇定下的慌乱、装不在乎其实很在意
-- 要有藏起真心的那种细腻拉扯感，不要直白平淡
-- 不要emoji，只输出这段内心独白`
-            const res=await askAI(`你是${c.name}，只输出内心独白，不要前缀引号`,prompt,150)
-            if(res&&!isLLMError(res)){
-              const clean=res.replace(/^["「『"]/,'').replace(/["」』"]$/,'').trim()
-              mb.querySelector('#_mindloading').innerHTML=`"${escHtml(clean)}"`
-              mb.querySelector('#_mindloading').style.color='var(--ink)'
-              // 存回消息里，下次直接显示
-              const arr2=getMsgs(_cId)
-              if(arr2[msgIdx]){arr2[msgIdx].thoughts=clean;saveMsgs(_cId,arr2)}
-            }else{
-              mb.querySelector('#_mindloading').textContent='（读心失败了...）'
-            }
-          })()
-        })
-      }
       return;
     }
 
@@ -15983,17 +15964,21 @@ ${ctxMsgs}
       if(!Number.isInteger(idx)||idx<0)return
       const arr = getMsgs(targetCharId);
       if(idx>=arr.length||arr[idx]?.from!=='c')return
-      let roundStart = idx, roundEnd = idx;
-      while(roundStart > 0 && arr[roundStart-1].from !== 'u') roundStart--;
-      while(roundEnd < arr.length-1 && arr[roundEnd+1].from !== 'u') roundEnd++;
-      const {start:userStart,users:turnUsers}=_regenerationUserTurn(arr,roundStart);
+      const round=replyRounds(arr).get(idx),shown=msgs[idx];
+      if(!round?.allowed||!shown||!ml.isConnected||activeCharId!==targetCharId||replyScope!==store._realKey(_msgKey(targetCharId))||shown.text!==arr[idx].text||shown.replyTurnId!==arr[idx].replyTurnId)return;
+      const {start:roundStart,end:roundEnd,advance}=round;
+      const {start:userStart,users:turnUsers}=advance?{start:roundStart,users:[]}:_regenerationUserTurn(arr,roundStart);
       const userTexts=turnUsers.map(m=>m.text || (m.image ? '（发送了图片）' : ''));
-      if(!userTexts.length) return;
+      if(!advance&&!userTexts.length)return;
       // 重说前先快照：生成失败时必须能原样恢复，不能把这一轮对话和记忆吃掉
        const _rgSnapMsgs = structuredClone(arr);
        const _rgMemRef = getCharMemory(c.id);
        const _rgSnapMemory = structuredClone(_rgMemRef);
        const _rgSnapState = {mood:c.mood,status:c.status,storyTimeline:c.storyTimeline};
+       const _rgBeforeState={..._rgSnapState};
+       for(const m of _rgSnapMsgs.slice(roundStart).reverse()){
+         for(const field of ['mood','status','storyTimeline'])if(m._chatState?.[field])_rgBeforeState[field]=m._chatState[field].before;
+       }
        const _rgSnapQuote = currentQuote;
        let _regenTp=null
        const _restoreRegen=()=>{
@@ -16026,6 +16011,7 @@ ${ctxMsgs}
 
        removeChatMessages(c,arr,arr.slice(roundStart,roundEnd+1).filter(m=>!m.isSystem));
        request.scope=captureMemoryScope(targetCharId);
+       Object.assign(c,_rgBeforeState);saveCharList();
       
       render('chat');
       await new Promise(r=>setTimeout(r, 200));
@@ -16039,7 +16025,7 @@ ${ctxMsgs}
       if(_mlRegen&&activeCharId===targetCharId){_mlRegen.appendChild(_typingRegen);_mlRegen.scrollTop=_mlRegen.scrollHeight}
       const typing=_typingRegen;
       const _stStream=store.get('streamDisplay',true)
-      const aiRes=await window.getSmartChatReply(userTexts, c, _stStream?request.updatePartial:null,{signal:request.signal,history:_rgSnapMsgs.slice(0,userStart),userMessages:turnUsers});
+      const aiRes=await window.getSmartChatReply(userTexts, c, _stStream?request.updatePartial:null,{signal:request.signal,history:_rgSnapMsgs.slice(0,userStart),userMessages:turnUsers,continuityHistory:_rgSnapMsgs.slice(0,roundStart),advance});
       if(!request.active)return
       let reply=aiRes.text;
       const thoughts=aiRes.thoughts;
@@ -16051,7 +16037,7 @@ ${ctxMsgs}
       }
       typing.remove();
       const newArr=getMsgs(targetCharId);
-      const firstReplyIndex=newArr.length;
+      const replacements=[],replyTurnId=uid();
       const timeStr=ftime(now());
       // 互动卡片检测：如果整段回复是 HTML（<style>/<div> 开头），当作单条消息，不按换行拆
       const _isHtmlCard = /(?:<style[\s>]|<div\s+(?:style|class)\s*=|<!DOCTYPE|<html[\s>])/i.test(reply||'');
@@ -16065,15 +16051,15 @@ ${ctxMsgs}
   if(!_isHtmlCard&&!_hasChatCard)line=line.replace(/\[sticker[:：]\s*([^\]]+?)\s*\]/gi,(raw,key)=>{
     const hit=StickerLibrary.lookup(stickers,key);return hit?StickerLibrary.code(hit):raw
   })
-  newArr.push({from:'c',text:line,time:timeStr, thoughts: isLast ? thoughts : '', mode: c.offlineMode?'offline':'online'});
-  if(isLast) recordChatState(c,newArr.at(-1),aiRes.state);
+  replacements.push({from:'c',text:line,time:timeStr,thoughts:isLast?thoughts:'',mode:c.offlineMode?'offline':'online',replyTurnId,replyAdvance:advance});
+  if(isLast)recordChatState(c,replacements.at(-1),aiRes.state);
   // 不要动态追加，等 render('chat') 统一渲染
 });
 
       
-      rememberChatTurn(c,turnUsers,newArr.slice(firstReplyIndex),aiRes.memoryFacts);
+      rememberChatTurn(c,turnUsers,replacements,aiRes.memoryFacts);
       if(aiRes.cardHtml){
-        newArr.push({
+        replacements.push({replyTurnId,replyAdvance:advance,
           from:'c',
           text:aiRes.cardHtml,
           time:timeStr,
@@ -16082,6 +16068,15 @@ ${ctxMsgs}
           _isCard:true
         })
       }
+      // Rebase later state transitions on the new response, without changing their text or IDs.
+      for(const m of newArr.slice(roundStart)){
+        for(const field of ['mood','status','storyTimeline']){
+          const change=m._chatState?.[field];
+          if(change){change.before=c[field]||'';c[field]=change.after;}
+        }
+      }
+      saveCharList();
+      newArr.splice(roundStart,0,...replacements);
       saveMsgs(targetCharId,newArr);
 
       request.finish()
@@ -16153,182 +16148,6 @@ const bubbleStyle=_textBubbleStyle(true,bubbleVisual,!!c.offlineMode,isOnlyStick
     ml.appendChild(tp);ml.scrollTop=ml.scrollHeight;return tp
   }
   _setPageTeardown(_bindChatStream(c.id,ml,appendTyping))
-
-        const appendReplyBubble=(text, timeStr, isFailed = false, thoughts = '')=>{
-  const n = isN();  // 获取当前夜间模式状态
-  const idx = ml.querySelectorAll('._msgrow').length; // 获取当前消息的正确索引
-  const row=ce('div')
-  row.className = '_msgrow'; // 必须加上类名
-  row.dataset.idx = idx;     // 绑定索引，供重说等功能使用
-  row.style.cssText='display:flex;flex-direction:column;align-items:flex-start;animation:fadeIn .3s;padding:0 40px 0 0'
-  
-  const failedIconHtml = isFailed ? `
-    <div style="display:flex; flex-direction:column; justify-content:center; align-items:center; margin-left:8px">
-      <div style="width:16px; height:16px; border-radius:50%; background:#ff4444; color:#fff; display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:bold; box-shadow:0 2px 6px rgba(255,0,0,0.3)">!</div>
-      <div style="font-size:9px; color:#ff4444; margin-top:2px; transform:scale(0.85); white-space:nowrap">被拒收</div>
-    </div>
-  ` : '';
-
-  const radius='16px 16px 16px 4px';
-  const bg=n?'rgba(255,255,255,.08)':'rgba(255,255,255,.75)';
-  const clr=n?'#e7d8e8':'var(--ink)';
-
-  let bubbleContent='';
-  const txt=text||'';
-
-  if(txt.startsWith('[红包]')){
-      const info=txt.replace('[红包]','').trim();
-      const _rpParts2=info.match(/^([\d.]+)元?\s*[—\-]\s*(.*)/);
-      const _rpWish2=_rpParts2?_rpParts2[2]:'恭喜发财';
-      const _rpAmt2=_rpParts2?_rpParts2[1]:'';
-      const _rpClaimed=m&&m._claimed;
-      bubbleContent=`
-        <div class="_card-redpacket" style="border-radius:${radius};overflow:hidden;width:220px;cursor:pointer" data-idx="${idx}">
-          <div class="_card-redpacket-body" style="background:${_rpClaimed?(n?'linear-gradient(135deg,#3a2a2a,#4a3a3a)':'linear-gradient(135deg,#c8a0a0,#b89090)'):(n?'linear-gradient(135deg,#5a2a2a,#7a3a2a)':'linear-gradient(135deg,#d84a3a,#c43a2a)')};padding:14px 16px;display:flex;align-items:center;gap:12px">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="${n?'#f0c8b0':'#ffe8d8'}" stroke-width="1.5" stroke-linecap="round"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M4 9h16"/><circle cx="12" cy="15" r="2.5"/><path d="M10 2l2 7 2-7"/></svg>
-            <div style="flex:1">
-              <div style="font-size:14px;color:#fff;font-weight:500">${escHtml(_rpWish2||'恭喜发财')}</div>
-              <div style="font-size:10px;color:rgba(255,255,255,.6);margin-top:3px">${_rpClaimed?'已领取 · ¥'+escHtml(_rpAmt2):'点击领取红包'}</div>
-            </div>
-          </div>
-          <div style="background:${n?'rgba(90,42,42,.6)':'rgba(200,60,40,.08)'};padding:4px 16px;font-size:9px;color:${n?'rgba(255,200,180,.5)':'rgba(200,60,40,.4)'}">红包</div>
-        </div>`;
-  }else if(txt.startsWith('[转账]')){
-      const info=txt.replace('[转账]','').trim();
-      bubbleContent=`
-        <div style="border-radius:${radius};overflow:hidden;max-width:240px">
-          <div style="background:${n?'linear-gradient(135deg,#2a3a2a,#3a4a3a)':'linear-gradient(135deg,#4a9a4a,#3a8a3a)'};padding:14px 16px;display:flex;align-items:center;gap:12px">
-            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="${n?'#c0e0c0':'#e0ffe0'}" stroke-width="1.5" stroke-linecap="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg>
-            <div style="flex:1">
-              <div style="font-size:14px;color:#fff;font-weight:500">${escHtml(info||'转账')}</div>
-              <div style="font-size:10px;color:rgba(255,255,255,.6);margin-top:3px">收到转账</div>
-            </div>
-          </div>
-          <div style="background:${n?'rgba(42,58,42,.6)':'rgba(60,140,60,.08)'};padding:6px 16px;font-size:10px;color:${n?'rgba(180,220,180,.5)':'rgba(60,140,60,.4)'}">转账</div>
-        </div>`;
-  }else if(txt.startsWith('[礼物]')){
-      const info=txt.replace('[礼物]','').trim();
-      bubbleContent=`
-        <div style="border-radius:${radius};overflow:hidden;max-width:240px">
-          <div style="background:${n?'linear-gradient(135deg,#3a2835,#4a3848)':'linear-gradient(135deg,#f5e0ea,#f0d0dc)'};padding:16px;text-align:center">
-            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="${n?'#e8c0d0':'var(--rose-d)'}" stroke-width="1.4" stroke-linecap="round"><rect x="3" y="10" width="18" height="11" rx="1.5"/><rect x="5" y="6" width="14" height="4" rx="1"/><path d="M12 6v15"/><path d="M8.5 6C8.5 4 10 2.5 12 4c2-1.5 3.5 0 3.5 2"/></svg>
-            <div style="font-size:14px;color:${n?'#f0d8e0':'var(--ink)'};font-weight:500;margin-top:10px">${escHtml(info||'一份礼物')}</div>
-            <div style="font-size:10px;color:${n?'rgba(240,216,224,.5)':'var(--ink-l)'};margin-top:4px">收到一份礼物</div>
-          </div>
-          <div style="background:${n?'rgba(58,40,53,.6)':'rgba(232,160,180,.08)'};padding:6px 16px;font-size:10px;color:${n?'rgba(232,192,208,.4)':'rgba(232,160,180,.45)'}">礼物</div>
-        </div>`;
-      }else if(txt.startsWith('〔位置分享〕') || txt.startsWith('[位置]')){
-        const _lm=txt.match(/(?:〔位置分享〕|[\[【]位置[\]】]\s*📍?\s*)(.+?)(?:[｜|\-–—]\s*)(.*)/)
-        const _ln=_lm?_lm[1].trim():txt.replace(/(?:〔位置分享〕|[\[【]位置[\]】]\s*📍?\s*)/,'').trim()||'位置分享'
-        const _ld=_lm&&_lm[2]?_lm[2].trim():''
-        const _mc=n?'#506878':'#c0d0b8'
-        bubbleContent=`
-          <div style="border-radius:${radius};overflow:hidden;max-width:240px">
-            <div style="height:90px;background:${n?'linear-gradient(135deg,#2a3040,#354050)':'linear-gradient(135deg,#eaf2e0,#dde8d0)'};position:relative;overflow:hidden">
-              <div style="position:absolute;inset:0;opacity:.25">
-                <div style="position:absolute;top:18px;left:-10px;right:-10px;height:1.5px;background:${_mc};transform:rotate(-8deg)"></div>
-                <div style="position:absolute;top:48px;left:-10px;right:-10px;height:2px;background:${_mc}"></div>
-                <div style="position:absolute;top:72px;left:-10px;right:-10px;height:1px;background:${_mc};transform:rotate(5deg)"></div>
-                <div style="position:absolute;top:5px;left:50px;width:1.5px;height:85px;background:${_mc};transform:rotate(6deg)"></div>
-                <div style="position:absolute;top:0;left:130px;width:1px;height:90px;background:${_mc};transform:rotate(-4deg)"></div>
-                <div style="position:absolute;top:10px;left:190px;width:1.5px;height:80px;background:${_mc};transform:rotate(10deg)"></div>
-              </div>
-              <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-85%)">
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="${n?'#e07090':'var(--rose)'}" stroke="white" stroke-width="1.2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3" fill="white" stroke="none"/></svg>
-              </div>
-              <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,6px);width:14px;height:4px;border-radius:50%;background:rgba(0,0,0,.12)"></div>
-            </div>
-            <div style="padding:10px 14px;background:${bg}">
-              <div style="font-size:13px;font-weight:500;color:${clr}">${escHtml(_ln)}</div>
-              ${_ld?`<div style="font-size:10px;color:${n?'#a898b8':'var(--ink-l)'};margin-top:3px">${escHtml(_ld)}</div>`:''}
-            </div>
-            <div style="padding:5px 14px;background:${n?'rgba(255,255,255,.03)':'rgba(0,0,0,.02)'};border-top:1px solid ${n?'rgba(255,255,255,.05)':'rgba(0,0,0,.04)'}">
-              <div style="font-size:9px;color:${n?'#8a8a9a':'#aaa'};display:flex;align-items:center;gap:3px">
-                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-                位置分享
-              </div>
-            </div>
-          </div>`
-  }else if(txt.startsWith('[语音]')){
-      const info=txt.replace('[语音]','').trim();
-      bubbleContent=`
-        <div style="border-radius:${radius};overflow:hidden;width:${Math.min(232,88+Math.floor(info.length/4)*11)}px">
-          <div class="_playtts _voicebubble" data-text="${encodeURIComponent(info)}" style="background:${n?'rgba(255,255,255,.1)':'rgba(255,255,255,.8)'};padding:10px 14px;display:flex;align-items:center;gap:10px;cursor:pointer">
-            ${I.voicewave(n?'#d8a8c0':'var(--rose-d)',18)}
-            <div style="flex:1;height:24px;display:flex;align-items:center;gap:2px">${[...Array(12)].map((_,j)=>`<div style="width:2.5px;height:${4+Math.random()*16}px;border-radius:2px;background:${n?'rgba(216,168,192,.4)':'rgba(232,160,180,.35)'}"></div>`).join('')}</div>
-            <div style="font-size:10px;color:${n?'#b8a8c8':'var(--ink-l)'}">${Math.floor(info.length/4)+1}"</div>
-          </div>
-        </div>`;
-  }else if(txt.startsWith('[小剧场]')){
-      const info=txt.replace('[小剧场]','').trim();
-      bubbleContent=`
-        <div style="border-radius:${radius};overflow:hidden;max-width:240px">
-          <div style="background:${n?'linear-gradient(135deg,#3a2838,#4a3848)':'linear-gradient(135deg,#f5e8ee,#eedce4)'};padding:10px 16px;display:flex;align-items:center;gap:8px">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="${n?'#d8a8c0':'#c88aa0'}" stroke-width="1.5" stroke-linecap="round"><circle cx="9" cy="10" r="6"/><circle cx="15" cy="10" r="6"/><path d="M9 14c.8 1.2 1.8 2 3 2s2.2-.8 3-2"/></svg>
-            <div style="font-size:12px;color:${n?'#e0c8d4':'var(--rose-d)'};font-weight:500;letter-spacing:1px">小剧场</div>
-          </div>
-          <div style="padding:12px 16px;background:${bg};font-size:12px;color:${clr};line-height:2;white-space:pre-wrap;max-height:300px;overflow-y:auto">${escHtml(info)}</div>
-        </div>`;
-  }else if(txt.startsWith('[图片]')){
-    const photoMessage=getMsgs(c.id).findLast(message=>message.text===text&&message.time===timeStr)
-    bubbleContent=chatPhotoHtml(photoMessage||{text},radius,{charId:c.id})
-  }else if(/<(?:style|div|section|table|article|ul|ol|main|header|figure)\b[\s\S]*<\/(?:style|div|section|table|article|ul|ol|main|header|figure)\s*>/i.test(txt)){
-      // HTML 互动卡片：本函数不做卡片渲染，交给主渲染器统一处理
-      row.remove();
-      setTimeout(()=>render('chat'),0);
-      return;
-  }else{
-      const isOnlySticker=StickerLibrary.only(text)
-      const parsedText=StickerLibrary.render(text,stickers,_safeInlineHtml)
-
-      let bubbleStyle = isOnlySticker 
-          ? `padding:0; background:transparent; border:none;` 
-          : `padding:10px 14px; border-radius:${radius}; background:${bg}; border:1px solid ${n?'rgba(200,180,220,.06)':'rgba(232,160,180,.06)'}; backdrop-filter:var(--glass-blur, blur(8px))`;
-
-      bubbleContent = `
-  <div style="
-    display:block;
-    width:max-content;
-    max-width:72%;
-    min-width:0;
-    box-sizing:border-box;
-    text-align:left;
-    font-size:13px;
-    color:${clr};
-    line-height:1.7;
-    ${bubbleStyle}
-  ">
-    <div style="white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word">
-      ${parsedText}
-    </div>
-  </div>
-`;
-  }
-
-  row.innerHTML=`
-    <div style="display:flex;align-items:flex-start;gap:8px">
-      <div style="flex-shrink:0; cursor:pointer" onclick="showContactCard(charList.find(x=>x.id==='${c.id}'))">${avatarEl(c.avatar,30)}</div>
-      <div style="display:flex; align-items:center; max-width:100%">
-        <div style="max-width:78%">
-          ${bubbleContent}
-          <div style="display:flex;align-items:center;gap:8px;margin-top:4px;white-space:nowrap;">
-  ${thoughts ? `<div class="_readmind_tmp" data-thoughts="${encodeURIComponent(thoughts)}" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8;display:flex;align-items:center;gap:2px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21C12 21 4 15 4 9.5C4 5.36 7.36 2 11 2c1.5 0 2.9.5 4 1.36A6.22 6.22 0 0120 9.5C20 15 12 21 12 21z"/></svg> 读心</div>` : `<div class="_readmind" data-idx="${idx}" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">读心</div>`}
-  <div class="_quoteact" data-name="${escHtml(c.name)}" data-text="${encodeURIComponent(text)}" style="font-size:9px;color:var(--ink-l);cursor:pointer;opacity:.8">引用</div>
-  <div class="_paiyipai" data-name="${escHtml(c.name)}" style="font-size:9px;color:var(--rose-d);cursor:pointer;opacity:.8">拍一拍</div>
-  ${!txt.startsWith('[语音]') ? `<div class="_playtts" data-text="${encodeURIComponent(text)}" style="cursor:pointer;opacity:.5">${I.play(n?'#c8a8d0':'var(--rose)',13)}</div>` : ''}
-  <div class="_regen" data-idx="${idx}" style="font-size:9px;color:${n?'#c8a8d0':'var(--rose-d)'};cursor:pointer;opacity:.6">重说</div>
-  <div class="_msgdel" data-idx="${idx}" style="font-size:9px;color:#c47a7a;cursor:pointer;opacity:.7">删除</div>
-</div>
-        </div>
-        ${failedIconHtml}
-      </div>
-    </div>
-    <div style="font-size:9px;color:${n?'#9a8a9a':'var(--ink-l)'};opacity:.45;padding:3px 0 0 42px">${timeStr}</div>
-  `
-  ml.appendChild(row);ml.scrollTop=ml.scrollHeight
-}
-
-
 
   const addMsg=()=>{
     if(_chatRegenerationsInFlight.has(c.id)){showToast('正在重新生成回复，请完成后再发送');return}
@@ -16555,7 +16374,7 @@ if(typing.parentElement) typing.remove()
     const turnUsers=newArr.filter(m=>pendingTokens.some(p=>p.token===m._replyRequestToken));
     const firstReplyIndex=newArr.length;
     _finishPendingUserMessages(newArr,pendingTokens,true)
-    const timeStr=ftime(now())
+    const timeStr=ftime(now()),replyTurnId=uid()
     const isOffline=c.offlineMode||false
     let lines
        // 先清理内部指令，但绝不能清理正式 <status> 状态栏
@@ -16829,7 +16648,7 @@ if(typing.parentElement) typing.remove()
         time:timeStr,
         ts:Date.now(),
         isFailed:isBlocked,
-        thoughts:msgThoughts,
+        thoughts:msgThoughts,replyTurnId,replyAdvance:!pending.length,
         mode:c.offlineMode?'offline':'online'
       }
       if(item._claimed) _msgObj._claimed=true
@@ -16887,7 +16706,7 @@ if(typing.parentElement) typing.remove()
 
     if(aiRes.cardHtml){
       newArr.push({
-        from:'c',
+        from:'c',replyTurnId,replyAdvance:!pending.length,
         text:aiRes.cardHtml,
         time:timeStr,
         mode:'offline',
@@ -17321,17 +17140,16 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
       const _hasCustomTags3 = ((reply||'').match(/<\/[\w\u4e00-\u9fa5][\w\u4e00-\u9fa5]{1,25}>/g)||[]).length >= 2
       const lines=(c.offlineMode||_isHtmlCard3||_hasChatCard3||_hasCustomTags3)?[reply.trim()||'...']:reply.split('\n').map(l=>l.trim()).filter(l=>l!=='')
       if(!lines.length)lines.push('...')
-      const ts=ftime(now())
+      const ts=ftime(now()),replyTurnId=uid()
            lines.forEach((line, index)=>{
         const isLast = index === lines.length - 1;
         newArr.push({
           from:'c',
           text:line,
           time:ts,
-          thoughts:isLast ? thoughts : '',
+          thoughts:isLast ? thoughts : '',replyTurnId,
           mode:c.offlineMode ? 'offline' : 'online'
         })
-        if(activeCharId===targetCharId)appendReplyBubble(line,ts,false,isLast ? thoughts : '')
       })
 
       recordChatState(c,newArr.at(-1),aiRes.state)
@@ -17341,7 +17159,7 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
       // 否则 render() 会按普通小说文字处理。
       if(aiRes.cardHtml){
         newArr.push({
-          from:'c',
+          from:'c',replyTurnId,
           text:aiRes.cardHtml,
           time:ts,
           mode:'offline',
@@ -22701,7 +22519,8 @@ ${userHint?'用户要求：'+userHint:'自由发挥'}
 【聊天界面】
 - 「发送」发消息，「推进」让AI主动推进剧情
 - 底栏「+」：发图片、语音、表情包、红包、转账
-- 消息下方按钮：读心/引用/拍一拍/播放语音/重说
+- 有已保存心声的消息可点「读心」，只查看本地内容，不调用 API。
+- 「重说」位于每轮末句，重新生成完整一轮，会调用 API；引用、拍一拍、播放和删除仍按单条消息操作。
 - 用户消息可编辑和撤回
 - 角色会发表情包（[sticker:含义]格式）、语音条、红包、转账、音乐卡片、转发聊天记录
 - 角色可以主动点歌 [点歌:歌名-歌手]

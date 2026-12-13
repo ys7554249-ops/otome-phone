@@ -64,9 +64,10 @@ test('pending and failed photos show honest placeholders without prompts', () =>
   assert.match(ctx.chatPhotoHtml({ imageError: true }), /图片生成失败/);
   assert.doesNotMatch(ctx.chatPhotoHtml({ text: '[图片] 私密生图思路' }), /私密生图思路/);
 });
-test('all four photo render paths share renderer and group completion captures original target', () => {
+test('private and group photos share the renderer, including completed feature-panel replies', () => {
   assert.match(html, /bubbleContent=chatPhotoHtml\(m,radius,\{charId:c.id\}\)/);
-  assert.match(html, /bubbleContent=chatPhotoHtml\(photoMessage\|\|\{text\},radius,\{charId:c.id\}\)/);
+  const feature=html.slice(html.indexOf('const funcReply=async(userText,aiPrompt)=>{'),html.indexOf('    switch(fn){',html.indexOf('const funcReply=async(userText,aiPrompt)=>{')));
+  assert.match(feature, /saveMsgs\(targetCharId,newArr\)\s+if\(activeCharId===targetCharId\)\{updateDraft\(\);render\('chat'\)\}/);
   assert.match(html, /uContent=chatPhotoHtml\(m,uRadius\)/);
   assert.match(html, /contentHtml=chatPhotoHtml\(m,'12px',\{groupId:gid,charId:m.from\}\)/);
   const group = html.slice(html.indexOf('// Generate from this message'), html.indexOf("}else if(msgText.startsWith('[语音]'))"));
