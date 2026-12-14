@@ -44,3 +44,9 @@ Entries discovered by the Agent during task execution should follow this format:
   - 排查 UI 故障时，从用户可见入口进行真实浏览器点击复现；内部函数调用和 mock 测试仅作为补充证据。
   - 预览验收时核对实际 served HTML、脚本与工作区版本，以及 Service Worker 和 HTTP 缓存更新；保留用户存储。
   - 浏览器验证屏蔽外部付费网络，不读取密钥。
+
+[User Instruction Summary]
+- Date: 2026-12-14
+- Context: 用户反馈角色会凭表情包图名臆测画面，并要求简单处理。
+- Instructions:
+  - 此类问题优先用最小提示词修改解决，先确认请求实际携带的数据，再评估是否需要新增配置项或扩展数据管线。

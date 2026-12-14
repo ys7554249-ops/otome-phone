@@ -12,10 +12,13 @@ test('内置表情书：世界书与聊天入口、隐藏和恢复、真实输�
  async function packet(c){await w.getSmartChatReply('我到了',c);return payload.at(-1).system;}
  const a=w.C(),b=ev('charList[1]');let p=await packet(a);
  assert.equal(p.split('【内置表情包世界书】').length,2);assert.ok(p.includes('用小狐狸表达害羞')&&p.includes('可用贴纸名称：'));
+ assert.match(p,/图名和组名用于识别、选择贴纸，不能据此推断画面/);
  p=await packet(b);assert.ok(!p.includes('用小狐狸')&&p.includes('【内置表情包世界书】'));
+ assert.match(p,/收到可读取的实际图片时，以图片内容为准/);
  ev(`worldBooks=[{id:'x',enabled:true,title:'旧书',content:'旧书保留'}];C().worldBookIds=['x'];render('chat')`);
  click('#_chatmenu');click('#_mm_world_hd');click('#_mm_world_bd .ot-book-link');click('.ot-book-toggle');click('.ot-book-save');
  p=await packet(a);assert.ok(!p.includes('可用贴纸名称')&&!p.includes('用小狐狸')&&p.includes('旧书保留'));
+ assert.doesNotMatch(p,/图名和组名用于识别、选择贴纸/);
  assert.equal(a.stickerBook.text,'用小狐狸表达害羞');assert.equal(ev('worldBooks.length'),1);
  ev(`render('charedit')`);click('.ot-book-link');click('.ot-book-reset');click('.ot-book-save');assert.equal(a.stickerBook,undefined);
  assert.ok((await packet(a)).includes('【内置表情包世界书】'));

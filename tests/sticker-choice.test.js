@@ -39,6 +39,20 @@ test('the catalog identifies custom images by name without exposing URLs or inve
   assert.deepEqual([...lib.replyParts(custom,tag('图488号'))],[prior]);
 });
 
+test('sticker understanding uses visible evidence and does not infer appearance from names',()=>{
+  for(const character of [undefined,{stickerBook:{text:'按角色性格自由使用表情，可以连续发多张。'}}]){
+    const prompt=lib.roleContext([],saved,'你发的这张表情长什么样？',character);
+    assert.match(prompt,/你发过的贴纸也是你的聊天内容/);
+    assert.match(prompt,/结合发送记录和上下文记住自己用它表达了什么/);
+    assert.match(prompt,/图名和组名用于识别、选择贴纸，不能据此推断画面/);
+    assert.match(prompt,/收到可读取的实际图片时，以图片内容为准/);
+    assert.match(prompt,/只有名称时，按已知含义和对话回应，不编造外观细节/);
+    assert.match(prompt,/对方描述或纠正表情内容时/);
+    assert.match(prompt,/发送贴纸时只写标记/);
+  }
+  assert.equal(lib.roleContext([],saved,'你发的这张表情长什么样？',{stickerBook:{enabled:false}}),'');
+});
+
 test('streaming preview hides complete and partial internal sticker actions',()=>{
   for(const action of [tag(pink),`[STICKER：${blue}]`,'[状态:等车|心情:期待|心声:想见你]']){
     for(let i=1;i<=action.length;i++){
