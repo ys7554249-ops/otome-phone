@@ -84,6 +84,47 @@
     ['fanfic','同人',2,0,440,64,74],['games','游戏',2,74,440,64,74],['modelusage','用量统计',2,148,440,64,74]
   ];
   const clamp=(v,min,max,fallback)=>Math.max(min,Math.min(max,Number.isFinite(v)?Math.round(v):fallback));
+  // 内置布局预设：只调整页面归属与位置，条目内容、图片、CSS 均保持原样
+  // 每项 nodes 形如 [id, page, x, y, w, h]，缺省字段沿用该节点默认值
+  // 预设只重排第一屏（锁屏小组件），应用页与日历页维持默认，避免图标互相遮挡
+  const presets=[
+    {
+      id:'default', name:'默认三页', desc:'锁屏、应用、日历，原样不动',
+      nodes:null
+    },
+    {
+      id:'clock', name:'时钟优先', desc:'大号时钟与整幅角色，信息块下沉',
+      nodes:{
+        motto:[0,0,0,360,48],clock:[0,0,56,360,140],dayProgress:[0,0,204,360,64],
+        character:[0,0,276,360,220],
+        msg:[0,0,504,72,74],beauty:[0,82,504,72,74],yearDays:[0,164,504,196,74],
+        record:[0,0,586,176,150],battery:[0,184,586,84,150],
+        live:[0,276,586,84,68],dungeon:[0,276,662,84,68],
+        message:[0,0,738,360,74]
+      }
+    },
+    {
+      id:'hero', name:'角色大图', desc:'角色铺满上半屏，时钟与信息顺次排下',
+      nodes:{
+        motto:[0,0,0,360,48],character:[0,0,56,360,300],clock:[0,0,364,360,110],
+        dayProgress:[0,0,482,360,60],
+        msg:[0,0,550,72,74],beauty:[0,82,550,72,74],yearDays:[0,164,550,196,74],
+        record:[0,0,632,176,150],battery:[0,184,632,84,150],
+        live:[0,276,632,84,68],dungeon:[0,276,708,84,68],
+        message:[0,0,784,360,74]
+      }
+    },
+    {
+      id:'card', name:'卡片聚焦', desc:'时间与消息卡上移，角色与信息块下排',
+      nodes:{
+        motto:[0,0,0,360,48],clock:[0,0,56,360,96],dayProgress:[0,0,160,360,64],
+        message:[0,0,232,360,74],character:[0,0,314,360,180],
+        msg:[0,0,502,72,74],beauty:[0,82,502,72,74],yearDays:[0,164,502,196,74],
+        record:[0,0,584,176,150],battery:[0,184,584,84,150],
+        live:[0,276,584,84,68],dungeon:[0,276,660,84,68]
+      }
+    }
+  ];
   function box(value={},fallback={x:0,y:0,w:172,h:180,z:1}){
     value=value&&typeof value==='object'?value:{};
     const w=clamp(value.w,48,360,fallback.w),h=clamp(value.h,48,1200,fallback.h);
@@ -107,15 +148,43 @@
       const caps=capability(id);
       b.page=clamp(saved?.page,0,2,page);b.kind=caps.kind;b.hidden=caps.removable&&saved?.hidden===true;b.css=caps.customCSS?text(saved?.css,20000):'';
     }
-    // Keep application hit areas clear of other icons; decorations stay below them.
+    resolveApps(nodes);
+    return {version:2,nodes};
+  }
+  // Keep application hit areas clear of other icons; decorations stay below them.
+  function resolveApps(nodes){
     const placed=[];
     for(const id of applicationIds){
       const b=nodes[id];
+      if(!b) continue;
       const overlaps=other=>other.page===b.page&&b.x<other.x+other.w&&b.x+b.w>other.x&&b.y<other.y+other.h&&b.y+b.h>other.y;
       while(placed.some(overlaps))b.y=Math.max(...placed.filter(overlaps).map(other=>other.y+other.h))+8;
       placed.push(b);
     }
-    return {version:2,nodes};
+  }
+  // 把预设的页面/位置覆盖到已布局模型上，仅接受已知节点与合法值
+  function applyPreset(layoutModel,presetId,items=[]){
+    const preset=presets.find(p=>p.id===presetId);
+    if(!preset) return layout(layoutModel,items);
+    // 从规范基础布局出发，保证同一预设每次都得到相同结果（可重复套用）
+    const model=layout(null,items);
+    // 保留用户卡片当前的位置，预设只重排系统内置区块
+    normalize(items).forEach(w=>{
+      const saved=layoutModel?.nodes?.[w.id];
+      if(saved&&model.nodes[w.id]) model.nodes[w.id]={...saved};
+    });
+    if(preset.nodes){
+      for(const [id,spec] of Object.entries(preset.nodes)){
+        const b=model.nodes[id];
+        if(!b) continue;
+        const page=clamp(spec[0],0,2,b.page);
+        const next=box({x:spec[1],y:spec[2],w:spec[3],h:spec[4]},b);
+        next.page=page;next.kind=b.kind;next.hidden=b.hidden;next.css=b.css;
+        model.nodes[id]=next;
+      }
+      resolveApps(model.nodes);
+    }
+    return model;
   }
   function position(el,b){
     if(!el)return;
@@ -154,6 +223,6 @@
     container.style.height=Math.max(720,...Object.values(model.nodes).map(b=>b.y+b.h+24))+'px';
     return model;
   }
-  const api={types,routes,image,dateValue,days,normalize,create,move,card,grid,appIds,applicationIds,capability,originals,box,layout,position,canvas,pages,style};
+  const api={types,routes,image,dateValue,days,normalize,create,move,card,grid,appIds,applicationIds,capability,originals,presets,box,layout,applyPreset,position,canvas,pages,style};
   if(typeof module!=='undefined')module.exports=api;else root.DesktopWidgets=api;
 })(typeof window==='undefined'?globalThis:window);

@@ -44,6 +44,28 @@ function openDesktopStudio(ctx){
   const fresh=()=>host.isConnected&&scope===ctx.store._realKey('desktopWidgets');
   const originalTeardown=window._pageTeardown;
   window._pageTeardown=()=>{host.remove();originalTeardown?.();};
+  // 布局预设：一键套用内置排布，仍可继续微调后再应用
+  const presetBar=document.createElement('div');presetBar.className='dw-presets';
+  const presetTitle=document.createElement('div');presetTitle.className='dw-presets-title';
+  presetTitle.textContent='布局预设';presetBar.appendChild(presetTitle);
+  const presetHint=document.createElement('p');presetHint.className='dw-help';presetHint.textContent='套用后仍可拖动微调，点“应用到首页”才保存。';presetBar.appendChild(presetHint);
+  const presetRow=document.createElement('div');presetRow.className='dw-presets-row';presetBar.appendChild(presetRow);
+  query('.dw-draft').before(presetBar);
+  for(const preset of W.presets){
+    const chip=btn(preset.name,()=>{
+      if(busy)return;
+      cssErrors.clear();query('[data-action="apply"]').disabled=false;
+      layout=W.applyPreset(layout,preset.id,W.normalize(draft));
+      resetDefault=false;
+      active='';selected=-1;changed();paint();
+      status('已套用「'+preset.name+'」· '+preset.desc+'；可继续微调后应用');
+    });
+    chip.className='dw-preset'+(preset.id==='default'?' dw-preset-reset':'');
+    chip.dataset.presetId=preset.id;
+    chip.setAttribute('aria-label','套用预设 '+preset.name);
+    chip.title=preset.desc;
+    presetRow.appendChild(chip);
+  }
   function removeOriginal(id){
     if(busy||!W.capability(id).removable)return;
     layout.nodes[id].hidden=true;cssErrors.delete(id);query('[data-action="apply"]').disabled=cssErrors.size>0;
