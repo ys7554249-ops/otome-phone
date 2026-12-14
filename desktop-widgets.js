@@ -1,6 +1,6 @@
 (function(root){
   'use strict';
-  const types={photo:'拍立得',anniversary:'与你的日子',note:'方格便签',shortcut:'快捷卡'};
+  const types={photo:'拍立得',anniversary:'与你的日子',note:'方格便签',shortcut:'快捷卡',weather:'天气预报',quote:'每日一句',plan:'今日计划',music:'正在播放'};
   const routes={msglist:'聊天',encounter:'角色',beauty:'主题',music:'音乐',memories:'羁绊'};
   const text=(v,n)=>typeof v==='string'?v.slice(0,n):'';
   function image(v){
@@ -22,11 +22,12 @@
     return value.filter(v=>v&&Object.hasOwn(types,v.type)).slice(0,12).map((v,i)=>({
       id:(()=>{let id=/^w[\w-]{0,70}$/.test(v.id)&&!used.has(v.id)?v.id:'w'+i;while(used.has(id))id+='x';used.add(id);return id;})(),type:v.type,title:text(v.title,60),body:text(v.body,500),date:dateValue(v.date)===null?'':v.date,
       color:/^#[0-9a-f]{6}$/i.test(v.color)?v.color:'#f4dce4',width:v.width===2?2:1,height:v.height===240?240:180,
-      textColor:/^#[0-9a-f]{6}$/i.test(v.textColor)?v.textColor:'#594650',accentColor:/^#[0-9a-f]{6}$/i.test(v.accentColor)?v.accentColor:'#b77991',
-      role:text(v.role,100),role2:text(v.role2,100),image:image(v.image),image2:image(v.image2),route:Object.hasOwn(routes,v.route)?v.route:'msglist'
+       textColor:/^#[0-9a-f]{6}$/i.test(v.textColor)?v.textColor:'#594650',accentColor:/^#[0-9a-f]{6}$/i.test(v.accentColor)?v.accentColor:'#b77991',
+       role:text(v.role,100),role2:text(v.role2,100),image:image(v.image),image2:image(v.image2),route:Object.hasOwn(routes,v.route)?v.route:'msglist',
+       city:text(v.city,40),temperature:text(v.temperature,20),condition:text(v.condition,40),artist:text(v.artist,60),track:text(v.track,100),progress:clamp(v.progress,0,100,42)
     }));
   }
-  function create(type){return normalize([{type,title:{photo:'日常一帧',anniversary:'与你的日子',note:'今日小记',shortcut:'随时见面'}[type],body:{photo:'收藏此刻',anniversary:'相伴的每一天',note:'留一点时间\n给喜欢的事',shortcut:''}[type],color:{photo:'#f7f3f1',anniversary:'#f8eef1',note:'#faf7ef',shortcut:'#edf3f8'}[type],date:new Date().toLocaleDateString('sv-SE')}])[0];}
+  function create(type){return normalize([{type,title:{photo:'日常一帧',anniversary:'与你的日子',note:'今日小记',shortcut:'随时见面',weather:'今天的天气',quote:'给今天的一句话',plan:'今天要做的事',music:'正在播放'}[type],body:{photo:'收藏此刻',anniversary:'相伴的每一天',note:'留一点时间\n给喜欢的事',shortcut:'',weather:'适合散步和晒太阳',quote:'慢一点，也会抵达。',plan:'整理房间\n给重要的人发消息',music:'轻轻放一首喜欢的歌'}[type],city:type==='weather'?'杭州':'',temperature:type==='weather'?'24°':'',condition:type==='weather'?'晴朗':'',artist:type==='music'?'Mondo Grosso':'',track:type==='music'?'Labyrinth':'',progress:type==='plan'?35:42,color:{photo:'#f7f3f1',anniversary:'#f8eef1',note:'#faf7ef',shortcut:'#edf3f8',weather:'#edf4f2',quote:'#f7f0e7',plan:'#eef2f7',music:'#eeeaf5'}[type],date:new Date().toLocaleDateString('sv-SE')}])[0];}
   function move(items,from,to){
     const next=normalize(items);
     if(!Number.isInteger(from)||from<0||from>=next.length)return next;
@@ -52,7 +53,7 @@
       }
       return box;
     };
-    add('div','dw-eyebrow',{photo:'生活切片',anniversary:'相伴',note:'随手记录',shortcut:'快捷入口'}[w.type]);
+     add('div','dw-eyebrow',{photo:'生活切片',anniversary:'相伴',note:'随手记录',shortcut:'快捷入口',weather:'今日天气',quote:'一日一句',plan:'今日安排',music:'NOW PLAYING'}[w.type]);
     if(w.type==='photo'){
       const collage=add('div','dw-collage');picture(w.image,w.role,'dw-print dw-print-a',collage);picture(w.image2,w.role2,'dw-print dw-print-b',collage);flower();
       add('h3','dw-title',w.title);add('p','dw-caption',w.body);
@@ -61,7 +62,15 @@
       const count=days(w.date);add('div','dw-days',count===null?'--':String(Math.abs(count)));add('div','dw-caption',count===null?'选择纪念日期':count<0?'天后相见':'天的陪伴');add('h3','dw-title',w.title);flower();
     }else if(w.type==='note'){
       add('span','dw-tape');add('h3','dw-title',w.title);add('p','dw-note-text',w.body);flower();
-    }else{
+     }else if(w.type==='weather'){
+       const weather=add('div','dw-weather');add('div','dw-weather-icon','SUN',weather);add('div','dw-temperature',w.temperature||'--',weather);add('div','dw-weather-meta',(w.city||'未设置地点')+' · '+(w.condition||'天气'),weather);add('p','dw-caption',w.body,el);flower();
+     }else if(w.type==='quote'){
+       add('div','dw-quote-mark','“');add('p','dw-quote-text',w.body||'写一句给自己的话');add('h3','dw-title',w.title);flower();
+     }else if(w.type==='plan'){
+       add('div','dw-plan-progress',Math.round(w.progress)+'%');add('h3','dw-title',w.title);add('p','dw-plan-text',w.body||'列一件今天想完成的事');flower();
+     }else if(w.type==='music'){
+       const music=add('div','dw-music');add('div','dw-album','PLAY',music);const meta=add('div','dw-music-meta','',music);add('strong','dw-track',w.track||w.title,meta);add('span','dw-artist',w.artist||'未知艺术家',meta);add('div','dw-music-line','',el);flower();
+     }else{
       add('div','dw-chain');const pendant=add('div','dw-pendant');picture(w.image,w.role,'dw-avatar',pendant);add('h3','dw-title',w.title);flower();
       const btn=add('button','dw-route',routes[w.route]+'  →');btn.type='button';btn.setAttribute('aria-label','打开'+routes[w.route]);btn.disabled=!context.navigate;btn.onclick=()=>context.navigate?.(w.route);
     }
@@ -84,47 +93,6 @@
     ['fanfic','同人',2,0,440,64,74],['games','游戏',2,74,440,64,74],['modelusage','用量统计',2,148,440,64,74]
   ];
   const clamp=(v,min,max,fallback)=>Math.max(min,Math.min(max,Number.isFinite(v)?Math.round(v):fallback));
-  // 内置布局预设：只调整页面归属与位置，条目内容、图片、CSS 均保持原样
-  // 每项 nodes 形如 [id, page, x, y, w, h]，缺省字段沿用该节点默认值
-  // 预设只重排第一屏（锁屏小组件），应用页与日历页维持默认，避免图标互相遮挡
-  const presets=[
-    {
-      id:'default', name:'默认三页', desc:'锁屏、应用、日历，原样不动',
-      nodes:null
-    },
-    {
-      id:'clock', name:'时钟优先', desc:'大号时钟与整幅角色，信息块下沉',
-      nodes:{
-        motto:[0,0,0,360,48],clock:[0,0,56,360,140],dayProgress:[0,0,204,360,64],
-        character:[0,0,276,360,220],
-        msg:[0,0,504,72,74],beauty:[0,82,504,72,74],yearDays:[0,164,504,196,74],
-        record:[0,0,586,176,150],battery:[0,184,586,84,150],
-        live:[0,276,586,84,68],dungeon:[0,276,662,84,68],
-        message:[0,0,738,360,74]
-      }
-    },
-    {
-      id:'hero', name:'角色大图', desc:'角色铺满上半屏，时钟与信息顺次排下',
-      nodes:{
-        motto:[0,0,0,360,48],character:[0,0,56,360,300],clock:[0,0,364,360,110],
-        dayProgress:[0,0,482,360,60],
-        msg:[0,0,550,72,74],beauty:[0,82,550,72,74],yearDays:[0,164,550,196,74],
-        record:[0,0,632,176,150],battery:[0,184,632,84,150],
-        live:[0,276,632,84,68],dungeon:[0,276,708,84,68],
-        message:[0,0,784,360,74]
-      }
-    },
-    {
-      id:'card', name:'卡片聚焦', desc:'时间与消息卡上移，角色与信息块下排',
-      nodes:{
-        motto:[0,0,0,360,48],clock:[0,0,56,360,96],dayProgress:[0,0,160,360,64],
-        message:[0,0,232,360,74],character:[0,0,314,360,180],
-        msg:[0,0,502,72,74],beauty:[0,82,502,72,74],yearDays:[0,164,502,196,74],
-        record:[0,0,584,176,150],battery:[0,184,584,84,150],
-        live:[0,276,584,84,68],dungeon:[0,276,660,84,68]
-      }
-    }
-  ];
   function box(value={},fallback={x:0,y:0,w:172,h:180,z:1}){
     value=value&&typeof value==='object'?value:{};
     const w=clamp(value.w,48,360,fallback.w),h=clamp(value.h,48,1200,fallback.h);
@@ -132,11 +100,11 @@
   }
   function layout(raw,items=[]){
     const nodes={};let y=0,x=0,row=0;
-    normalize(items).forEach((w,i)=>{
-      const width=w.width===2?360:174;
-      if(x+width>360){y+=row+12;x=0;row=0;}
-      nodes[w.id]=box(raw?.nodes?.[w.id],{x,y,w:width,h:w.height,z:1});
-      x+=width+12;row=Math.max(row,w.height);
+     normalize(items).forEach((w,i)=>{
+       const width=w.width===2?360:174;
+       if(x+width>360){y+=row+12;x=0;row=0;}
+       nodes[w.id]=box(raw?.nodes?.[w.id],{x,y,w:width,h:w.height,z:1});
+        x+=width+12;row=Math.max(row,w.height);
     });
     const top=items.length?y+row+12:0;
     nodes.profile=box(raw?.nodes?.profile,{x:0,y:top,w:360,h:180,z:0});
@@ -161,30 +129,6 @@
       while(placed.some(overlaps))b.y=Math.max(...placed.filter(overlaps).map(other=>other.y+other.h))+8;
       placed.push(b);
     }
-  }
-  // 把预设的页面/位置覆盖到已布局模型上，仅接受已知节点与合法值
-  function applyPreset(layoutModel,presetId,items=[]){
-    const preset=presets.find(p=>p.id===presetId);
-    if(!preset) return layout(layoutModel,items);
-    // 从规范基础布局出发，保证同一预设每次都得到相同结果（可重复套用）
-    const model=layout(null,items);
-    // 保留用户卡片当前的位置，预设只重排系统内置区块
-    normalize(items).forEach(w=>{
-      const saved=layoutModel?.nodes?.[w.id];
-      if(saved&&model.nodes[w.id]) model.nodes[w.id]={...saved};
-    });
-    if(preset.nodes){
-      for(const [id,spec] of Object.entries(preset.nodes)){
-        const b=model.nodes[id];
-        if(!b) continue;
-        const page=clamp(spec[0],0,2,b.page);
-        const next=box({x:spec[1],y:spec[2],w:spec[3],h:spec[4]},b);
-        next.page=page;next.kind=b.kind;next.hidden=b.hidden;next.css=b.css;
-        model.nodes[id]=next;
-      }
-      resolveApps(model.nodes);
-    }
-    return model;
   }
   function position(el,b){
     if(!el)return;
@@ -223,6 +167,6 @@
     container.style.height=Math.max(720,...Object.values(model.nodes).map(b=>b.y+b.h+24))+'px';
     return model;
   }
-  const api={types,routes,image,dateValue,days,normalize,create,move,card,grid,appIds,applicationIds,capability,originals,presets,box,layout,applyPreset,position,canvas,pages,style};
+  const api={types,routes,image,dateValue,days,normalize,create,move,card,grid,appIds,applicationIds,capability,originals,box,layout,position,canvas,pages,style};
   if(typeof module!=='undefined')module.exports=api;else root.DesktopWidgets=api;
 })(typeof window==='undefined'?globalThis:window);

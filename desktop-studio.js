@@ -18,7 +18,7 @@ function openDesktopStudio(ctx){
   const snapshot=()=>JSON.stringify({draft:W.normalize(draft),layout,resetDefault,cssErrors:[...cssErrors]});
   const initial=snapshot();
   const host=document.createElement('section');host.className='dw-studio';host.setAttribute('aria-label','桌面组件工作室');
-  host.innerHTML='<header class="dw-toolbar"><button data-action="cancel">取消</button><strong>桌面组件</strong><button data-action="preview">桌面预览</button><button data-action="apply" class="dw-primary">应用到首页</button></header><div class="dw-status" role="status">草稿模式 · 应用后保存到当前存档</div><div class="dw-scroll"><div class="dw-wrap"><div class="dw-kicker">MAKE ROOM FOR LITTLE JOYS</div><h1 class="dw-heading">Little things, lovely days.</h1><p class="dw-help">收藏一片日常。选一款组件，写下属于你的故事。<br>当前存档独立保存，马甲共享布局；角色照片随当前马甲可见范围显示。</p><div class="dw-library"></div><h2 style="font-size:17px">我的桌面草稿</h2><p class="dw-help">拖动专用手柄排序，或使用前移 / 后移。双列网格自动吸附，宽卡占满一行。</p><div class="dw-draft dw-grid"></div><div class="dw-editor" hidden></div><div class="dw-toolbar"><button data-action="restore">恢复已应用</button><button data-action="reset">恢复默认空桌面</button></div><div class="dw-preview-panel" hidden></div></div></div>';
+  host.innerHTML='<header class="dw-toolbar"><button data-action="cancel">取消</button><strong>桌面组件</strong><button data-action="preview">桌面预览</button><button data-action="apply" class="dw-primary">应用到首页</button></header><div class="dw-status" role="status">草稿模式 · 应用后保存到当前存档</div><div class="dw-scroll"><div class="dw-wrap"><div class="dw-kicker">MAKE ROOM FOR LITTLE JOYS</div><h1 class="dw-heading">Little things, lovely days.</h1><p class="dw-help">收藏一片日常。选一款组件，写下属于你的故事。<br>当前存档独立保存，马甲共享布局；角色照片随当前马甲可见范围显示。</p><div class="dw-library"></div><h2 style="font-size:17px">我的桌面草稿</h2><p class="dw-help">拖动专用手柄排序，或使用前移 / 后移。双列网格自动吸附，宽卡占满一行。</p><div class="dw-draft dw-grid"></div><div class="dw-editor" hidden></div><div class="dw-toolbar"><button data-action="restore">恢复已应用</button><button data-action="reset">清空自定义组件</button></div><div class="dw-preview-panel" hidden></div></div></div>';
   ctx.app.appendChild(host);
    host.querySelector('header strong').textContent='桌面工作室';
    host.querySelector('.dw-heading').textContent='布置你的日常';
@@ -27,7 +27,7 @@ function openDesktopStudio(ctx){
    host.querySelectorAll('.dw-help')[1].textContent='点击选中，拖动手柄调整位置。';
    const footer=document.createElement('footer');footer.className='dw-toolbar dw-footer';
    footer.append(host.querySelector('.dw-status'),host.querySelector('[data-action="apply"]'));host.appendChild(footer);
-  host.querySelector('[data-action="reset"]').textContent='恢复默认布局';
+   host.querySelector('[data-action="reset"]').textContent='清空自定义组件';
   host.querySelector('.dw-draft').classList.remove('dw-grid');
   const placement=document.createElement('div');placement.className='dw-placement dw-editor';host.querySelector('.dw-draft').after(placement);
   const query=s=>host.querySelector(s),status=message=>query('.dw-status').textContent=message;
@@ -44,28 +44,6 @@ function openDesktopStudio(ctx){
   const fresh=()=>host.isConnected&&scope===ctx.store._realKey('desktopWidgets');
   const originalTeardown=window._pageTeardown;
   window._pageTeardown=()=>{host.remove();originalTeardown?.();};
-  // 布局预设：一键套用内置排布，仍可继续微调后再应用
-  const presetBar=document.createElement('div');presetBar.className='dw-presets';
-  const presetTitle=document.createElement('div');presetTitle.className='dw-presets-title';
-  presetTitle.textContent='布局预设';presetBar.appendChild(presetTitle);
-  const presetHint=document.createElement('p');presetHint.className='dw-help';presetHint.textContent='套用后仍可拖动微调，点“应用到首页”才保存。';presetBar.appendChild(presetHint);
-  const presetRow=document.createElement('div');presetRow.className='dw-presets-row';presetBar.appendChild(presetRow);
-  query('.dw-draft').before(presetBar);
-  for(const preset of W.presets){
-    const chip=btn(preset.name,()=>{
-      if(busy)return;
-      cssErrors.clear();query('[data-action="apply"]').disabled=false;
-      layout=W.applyPreset(layout,preset.id,W.normalize(draft));
-      resetDefault=false;
-      active='';selected=-1;changed();paint();
-      status('已套用「'+preset.name+'」· '+preset.desc+'；可继续微调后应用');
-    });
-    chip.className='dw-preset'+(preset.id==='default'?' dw-preset-reset':'');
-    chip.dataset.presetId=preset.id;
-    chip.setAttribute('aria-label','套用预设 '+preset.name);
-    chip.title=preset.desc;
-    presetRow.appendChild(chip);
-  }
   function removeOriginal(id){
     if(busy||!W.capability(id).removable)return;
     layout.nodes[id].hidden=true;cssErrors.delete(id);query('[data-action="apply"]').disabled=cssErrors.size>0;
@@ -171,7 +149,8 @@ function openDesktopStudio(ctx){
       const input=document.createElement(options?'select':kind==='textarea'?'textarea':'input');input.setAttribute('aria-label',label);
       if(options)for(const [value,title] of Object.entries(options)){const opt=document.createElement('option');opt.value=value;opt.textContent=title;input.appendChild(opt);}
       else if(kind!=='textarea')input.type=kind;
-      input.value=w[key];input.maxLength=key==='body'?500:60;
+       input.value=w[key];input.maxLength=key==='body'?500:60;
+       if(key==='progress'){input.min=0;input.max=100;input.step=1;}
       input.oninput=()=>{w[key]=['width','height'].includes(key)?+input.value:input.value;if(key==='role'||key==='role2')w[key==='role'?'image':'image2']='';changed();redraw();};
       wrap.appendChild(input);fields.appendChild(wrap);
     }
@@ -179,10 +158,19 @@ function openDesktopStudio(ctx){
     const palettes=document.createElement('div');palettes.className='dw-palettes';editor.appendChild(palettes);
     for(const [name,color,textColor,accentColor] of [['柔雾粉','#f8e8ee','#594650','#b77991'],['晴空蓝','#eaf2f8','#435568','#799cb8'],['奶油白','#fff6eb','#655448','#b09173']])palettes.appendChild(btn(name,()=>{Object.assign(w,{color,textColor,accentColor});changed();edit();}));
     const contrast=document.createElement('p');contrast.className='dw-help';contrast.textContent='文字请与背景保持明显明暗差异；柔和预设已搭配深色文字。自定义 CSS 优先。';editor.appendChild(contrast);
-    if(w.type==='photo'||w.type==='note')field('文字','body','textarea');
-    if(w.type==='anniversary')field('纪念日期','date','date');
-    if(w.type==='shortcut')field('快捷入口','route','select',W.routes);
-    if(w.type!=='note'){
+     if(w.type==='photo'||w.type==='note'||w.type==='quote'||w.type==='plan'||w.type==='weather')field(w.type==='weather'?'天气描述':'文字','body','textarea');
+     if(w.type==='anniversary')field('纪念日期','date','date');
+     if(w.type==='shortcut')field('快捷入口','route','select',W.routes);
+     if(w.type==='weather'){
+       field('城市','city','text');field('温度','temperature','text');field('天气状态','condition','text');
+     }
+     if(w.type==='music'){
+       field('歌曲','track','text');field('艺术家','artist','text');
+     }
+     if(w.type==='plan'){
+       field('完成进度','progress','number');
+     }
+     if(w.type==='photo'||w.type==='anniversary'||w.type==='shortcut'){
       const roles={'':'不绑定角色'};ctx.getRoles().forEach(r=>roles[r.id]=r.name||'角色');
       field(w.type==='anniversary'?'左侧角色头像':'角色照片一','role','select',roles);
       if(w.type==='photo'||w.type==='anniversary')field(w.type==='anniversary'?'右侧角色头像':'角色照片二','role2','select',roles);
@@ -218,7 +206,7 @@ function openDesktopStudio(ctx){
   }
   query('[data-action="cancel"]').onclick=()=>{if(busy)return;if(snapshot()!==initial&&!confirm('放弃当前草稿并退出？已应用的桌面保持原样。'))return;host.remove();window._pageTeardown=originalTeardown;};
   query('[data-action="restore"]').onclick=()=>{if(busy||!confirm('恢复已应用的桌面？当前草稿修改会丢弃。'))return;cssErrors.clear();query('[data-action="apply"]').disabled=false;draft=W.normalize(ctx.store.get('desktopWidgets',[]));layout=W.layout(ctx.store.get('desktopLayout',null),draft);active='';selected=-1;changed();paint();};
-  query('[data-action="reset"]').onclick=()=>{if(busy||!confirm('恢复三页默认布局和样式并移除新增卡片？原应用图标和照片内容保留，应用后保存。'))return;cssErrors.clear();query('[data-action="apply"]').disabled=false;draft=[];layout=W.layout(null,[]);active='';selected=-1;changed();resetDefault=true;paint();};
+   query('[data-action="reset"]').onclick=()=>{if(busy||!confirm('清空自定义组件？系统应用、照片和页面结构保留，应用后保存。'))return;cssErrors.clear();query('[data-action="apply"]').disabled=false;draft=[];layout=W.layout(null,[]);active='';selected=-1;changed();resetDefault=true;paint();};
   query('[data-action="apply"]').onclick=async()=>{
     if(busy||!fresh()||cssErrors.size)return;busy=true;host.inert=true;
     try{
