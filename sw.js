@@ -1,4 +1,4 @@
-// Release 20261214-role-1; keep user storage and notification behavior.
+// Release 20261214-book-1; keep user storage and notification behavior.
 self.addEventListener('install', () => { self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
 

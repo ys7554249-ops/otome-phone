@@ -9,6 +9,28 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Otome Phone</title>
+<style>
+.ot-book-link,.ot-book-top,.ot-book-tools,.ot-book-actions{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.ot-book-link{font:inherit;cursor:pointer;color:var(--ink);background:linear-gradient(105deg,#fcf0f3,#f6f2fd);border:1px solid #c47a9233;border-radius:16px;width:100%;text-align:left;padding:12px 14px;margin:0 0 12px;font-size:14px}
+.ot-book-icon img{height:40px;width:40px;display:block;object-fit:contain}
+.ot-book-title{flex:1;overflow-wrap:anywhere;font-weight:600}
+.ot-book-link small,.ot-book-panel p{display:block;color:var(--ink-l);font-weight:400;line-height:1.65;font-size:12px;margin:4px 0 0}
+.ot-book-state{font-size:12px;color:#934f65;flex:none}
+.ot-book-panel{color:var(--ink);font-size:14px}
+.ot-book-panel p{margin:8px 0 14px}
+.ot-book-toggle{appearance:none;cursor:pointer;width:44px;height:26px;background:#a89eac;border-radius:24px;padding:3px;flex:none}
+.ot-book-toggle:checked{background:var(--rose-d)}
+.ot-book-toggle:before{content:'';display:block;border-radius:50%;background:white;width:20px;height:20px;transition:transform .18s}
+.ot-book-toggle:checked:before{transform:translateX(18px)}
+.ot-book-reset{color:#934f65;border:0;background:transparent;cursor:pointer;min-height:40px}
+.ot-book-text{color:inherit;user-select:text;-webkit-user-select:text;border-radius:14px;background:#ffffff99;padding:12px 14px;border:1px solid #c47a9255;font:inherit;font-size:16px;line-height:1.65;resize:vertical;width:100%;height:32vh;height:32dvh;min-height:136px;outline-color:var(--rose-d)}
+.ot-book-actions button{flex:1;font:inherit;min-height:44px}
+.ot-book-actions button:disabled{opacity:.45}
+.ot-book-panel>.btn-sub{width:100%}
+#app.night :is(.ot-book-link,.ot-book-panel,.ot-book-text){color:#f5eaf8}
+#app.night :is(.ot-book-link,.ot-book-text){background:#ffffff0e}
+#app.night :is(.ot-book-state,.ot-book-reset,.ot-book-link small,.ot-book-panel p){color:#d9bcd5}
+</style>
 <meta name="theme-color" content="#fef8f4">
 <link rel="apple-touch-icon" href="https://s1.oururl.cn/autoupload/b7nhj/20260918/lNO0/1080X1016/mmexport1789724191807..jpg">
 <link rel="manifest" href="./manifest.json">
@@ -20,7 +42,7 @@
 <script src="./builtin-ui.js?v=20261213-ui-2"></script>
 <script src="./sticker-art.js?v=20261213-pack-1"></script>
 <script src="./sticker-import.js?v=20261213-pack-1"></script>
-<script src="./sticker-library.js?v=20261214-role-1"></script>
+<script src="./sticker-library.js?v=20261214-book-1"></script>
 <script src="./sticker-panel.js?v=20261213-pack-1"></script>
 <link rel="stylesheet" href="./sticker-panel.css?v=20261213-pack-1">
 <script>
@@ -5481,7 +5503,7 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
 
 1. 像真人发微信，短句、口语化，一句话不超过20个字。
 2. 【微信分行】每行是一条气泡；想接着说可以自然连发，能一条说清就不凑条数。
-3. 需要追问才追问，对话自然停顿或用一张贴纸收尾都可以。
+3. 需要追问才追问，允许对话自然停顿。
 4. 经常说半句话，或者话说到一半换个说法。陈述句可以省略句号（像真人打字一样），但【疑问和情绪表达必须带标点】：
    - 问句、反问、疑惑一定加"？"（例："你在干嘛？""真的假的？""凭什么啊？"）
    - 生气、震惊、强调、撒娇、感叹一定加"！"（有时候连着用也行，比如"？？""！！""？！"）
@@ -7236,6 +7258,62 @@ function createCallRequest(mb,sendBtn){
     close(){closed=true;stop();if(pending){pending.resolve({ok:false,text:''});pending=null}}
   }
 }
+// The built-in book is virtual: it never enters the user's editable book list.
+function mountStickerBook(host,role){
+  const lib=window.StickerLibrary;
+  if(!host||!lib?.bookSettings)return;
+  const entry=ce('button','ot-book-link');entry.type='button';
+  entry.innerHTML=`<span class="ot-book-icon" aria-hidden="true"></span><span class="ot-book-title">表情包世界书<small></small></span><span class="ot-book-state"></span><span aria-hidden="true">›</span>`;
+  const art=lib.packs[1]?.items.find(x=>x.meaning==='好耶');
+  if(art){const img=ce('img');img.src=art.url;img.alt='';entry.firstChild.appendChild(img)}
+  function update(){
+    const roles=role?[role]:getMyChars(),on=roles.filter(c=>lib.bookSettings(c).enabled).length;
+    entry.querySelector('small').textContent=role?'内置 · '+(lib.bookSettings(role).custom?'已自定义':'默认习惯'):'内置 · 按角色设置微信私聊习惯';
+    entry.querySelector('.ot-book-state').textContent=role?(on?'已启用':'已关闭'):(roles.length?`${on}/${roles.length} 启用`:'默认启用');
+  }
+  update();host.prepend(entry);
+  entry.onclick=()=>{
+    if(role){editStickerBook(role,update);return}
+    showModal('表情包世界书',(body,close)=>{
+      body.className='ot-book-panel';
+      const roles=getMyChars();
+      const intro=ce('p');intro.textContent=roles.length?'新老角色默认启用。点角色调整发图习惯，其他角色不受影响。':'创建角色后即可在这里设置。';body.append(intro);
+      roles.forEach(c=>{
+        const btn=ce('button','ot-book-link');btn.type='button';
+        const name=ce('span','ot-book-title'),state=ce('span','ot-book-state');name.textContent=c.name||'未命名角色';
+        const refresh=()=>{const b=lib.bookSettings(c);state.textContent=(b.enabled?(b.custom?'自定义':'已启用'):'已关闭')+'  ›';update()};
+        refresh();btn.append(name,state);btn.onclick=()=>editStickerBook(c,refresh);body.append(btn);
+      });
+      const done=ce('button','btn-sub');done.textContent='完成';done.onclick=close;body.append(done);
+    });
+  };
+}
+function editStickerBook(c,refresh){
+  const lib=window.StickerLibrary,orig=lib.bookSettings(c),slot=store._realKey('charList');
+  showModal('表情包世界书',(body,close)=>{
+    body.className='ot-book-panel';
+    body.innerHTML=`<label class="ot-book-top"><span class="ot-book-title"></span><input role="switch" type="checkbox" aria-label="启用内置表情包世界书" class="ot-book-toggle"></label>
+      <p>仅用于这个角色的微信私聊。关闭后保留编辑内容，不影响手动发图。</p>
+      <div class="ot-book-tools"><b>角色的发图习惯</b><button type="button" class="ot-book-reset">恢复默认</button></div>
+      <textarea aria-label="角色的发图习惯" class="ot-book-text" placeholder="写下这个角色什么时候会用表情包…"></textarea>
+      <p>图库和发送格式会自动附上。只写习惯就好，比如「平时惜字如金，害羞时喜欢用一张图蒙混过关」。</p>
+      <div class="ot-book-actions"><button type="button" class="btn-sub ot-book-cancel">取消</button><button type="button" class="btn-main ot-book-save">保存</button></div>`;
+    const q=s=>body.querySelector(s),input=q('textarea'),check=q('input'),save=q('.ot-book-save');
+    q('.ot-book-title').textContent=c.name||'未命名角色';
+    input.value=orig.text;check.checked=orig.enabled;
+    const sync=()=>{save.disabled=!input.value.trim()};input.oninput=sync;
+    q('.ot-book-reset').onclick=()=>{input.value=lib.defaultBook;check.checked=true;sync()};
+    q('.ot-book-cancel').onclick=close;
+    save.onclick=()=>{
+      if(!body.isConnected||store._realKey('charList')!==slot||!charList.includes(c)){close();return}
+      const text=input.value.trim();if(!text)return;
+      if(check.checked&&text===lib.defaultBook)delete c.stickerBook;
+      else c.stickerBook={enabled:check.checked,text:text===lib.defaultBook?'':text};
+      store.set('charList',charList);close();refresh();
+    };
+  });
+}
+
 function showModal(title,buildFn){
   const mask=ce('div','modal-mask'),box=ce('div','modal-box'),n=isN()
   if(n){
@@ -11282,7 +11360,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     
     // 只有非卡片模式才附加 forcedTag（小说/微信状态标签）
     const stickerContext=!c.offlineMode&&!_cardHit&&window.StickerLibrary
-      ?window.StickerLibrary.roleContext(stickers,chatMessages,userMsgStr):'';
+      ?window.StickerLibrary.roleContext(stickers,chatMessages,userMsgStr,c):'';
     let forcedTag = "";
     if(!_cardHit){
       if (c.offlineMode) {
@@ -11294,8 +11372,8 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       } else {
 
         forcedTag = `\n\n（【系统强制指令】：当前是手机微信聊天模式！${_switchingMode ? '现在回到线上用手机聊天，请承接最后一段线下剧情中的话题、情绪和态度。' : ''}
-可见回复只写微信台词或实际发送的消息动作，不写环境、动作描写和心理旁白。文字简短口语化；分成几条气泡就写几行。贴纸动作不是台词，一张贴纸也能独立构成回复。
-\n*特殊权限*：如果你极度生气，或者在对话里同意要"删除/拉黑"对方，请在正文里包含 [拉黑] 两个字，系统会赋予你真实删除对方的权限！\n回复完聊天文字后，必须另起一行附加：\n[状态:此刻现实中的动作|心情:当前心情|心声:你打字时心里真正翻腾的念头，那些打死也不会发出去的真心话。可以是口是心非、暗暗在意、强装不在乎下的小慌乱、或者被戳中后的逞强，写出表里反差的张力]）`;
+可见回复只写微信台词或实际发送的消息动作，不写环境、动作描写和心理旁白。文字简短口语化；分成几条气泡就写几行。
+\n*特殊权限*：如果你极度生气，或者在对话里同意要"删除/拉黑"对方，请在正文里包含 [拉黑] 两个字，系统会赋予你真实删除对方的权限！\n可见消息结束后，必须另起一行附加：\n[状态:此刻现实中的动作|心情:当前心情|心声:你打字时心里真正翻腾的念头，那些打死也不会发出去的真心话。可以是口是心非、暗暗在意、强装不在乎下的小慌乱、或者被戳中后的逞强，写出表里反差的张力]）`;
       }
     }
 
@@ -11775,6 +11853,10 @@ text = text.split('\n').map(l => l.trim()).filter(l => l).join('\n');
         }, 1200);
     }
     
+    if(!c.offlineMode&&!_cardHit&&window.StickerLibrary?.normalizeActions&&!/(?:<style\b|<div\b|<html\b|```|MiPhone_start|msg_start)/i.test(text)){
+      text=text.replace(/<(status|ztl|plot|StatusBar|novel_status)\b[^>]*>[\s\S]*?<\/\1>|(?:(?!<(?:status|ztl|plot|StatusBar|novel_status)\b)[\s\S])+/gi,
+        (chunk,status)=>status?chunk:window.StickerLibrary.normalizeActions(stickers,chunk));
+    }
     return { text: text || '...', thoughts, cardHtml, memoryFacts, state:{mood:newMood,status:newStatus,storyTimeline:newTimeline} };
 };
 
@@ -14513,7 +14595,7 @@ if (txtCharBtn) {
           </div>
           <div id="_mm_world_bd" style="display:none;padding:6px 4px 6px 14px;border-left:2px solid rgba(232,160,180,.12);margin-left:14px;margin-bottom:4px">
             ${(()=>{
-              if(!worldBooks.length) return '<div style="font-size:11px;color:var(--ink-l);padding:8px">暂无世界书</div>'
+              if(!worldBooks.length) return '<div style="font-size:11px;color:var(--ink-l);padding:8px">暂无自建世界书</div>'
               const grp=new Map(),impG=new Map(),noG=[]
               worldBooks.forEach(w=>{if(w.fromCharId){if(!grp.has(w.fromCharId))grp.set(w.fromCharId,[]);grp.get(w.fromCharId).push(w)}else if(w.fromImport){if(!impG.has(w.fromImport))impG.set(w.fromImport,[]);impG.get(w.fromImport).push(w)}else noG.push(w)})
               const itm=w=>{
@@ -14861,6 +14943,7 @@ if (txtCharBtn) {
         bd.style.display=op?'block':'none'
         ar.style.transform=op?'rotate(90deg)':''
       }
+      mountStickerBook(mb.querySelector('#_mm_world_bd'),c)
       // 世界书：子分组展开/收起
       mb.querySelectorAll('._mwg').forEach(el=>{
         el.onclick=()=>_toggleWorldBookGroup(mb,el.dataset.gid,'._mwgb','._mwga')
@@ -15400,7 +15483,8 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
   function openWorldBind(){
     showModal('挂载世界书',(mb,close)=>{
       if(!worldBooks.length){
-        mb.innerHTML=`<div style="text-align:center;font-size:12px;color:var(--ink-l);padding:20px">还没有世界书，去首页创建</div>`
+        mb.innerHTML=`<div style="text-align:center;font-size:12px;color:var(--ink-l);padding:20px">还没有自建世界书</div>`
+        mountStickerBook(mb,c)
         return
       }
       const _wbGrp=new Map(),_wbImp=new Map(),_wbNo=[]
@@ -15453,6 +15537,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
       html+=_renderUnassignedWorldBookGroup(_wbNo,c.worldBookIds||[],_wbItem,'modal')
       html+=`<div class="btn-main" id="_wbok" style="margin-top:12px">完成</div>`
       mb.innerHTML=html
+      mountStickerBook(mb,c)
       mb.querySelectorAll('._wbgrp_b').forEach(el=>{
         el.onclick=()=>_toggleWorldBookGroup(mb,el.dataset.gid,'._wbgb','._wbga')
       })
@@ -18595,6 +18680,8 @@ pages.charedit=()=>{
   const cUseEl=body.querySelector('#_crefuse')
   cUseEl.onchange=()=>{c.refUse=!!cUseEl.checked;saveCharList()}
 
+  mountStickerBook(body.querySelector('#_wbmount').parentElement,c)
+
   // 专属音色试听
   body.querySelectorAll('._cvoicepick').forEach(el=>{el.onclick=()=>{body.querySelector('#_cvoice').value=el.dataset.v}})
   bindTtsPreviewButton(body.querySelector('#_cvoicetest'),async()=>{
@@ -18608,11 +18695,12 @@ pages.charedit=()=>{
 
   body.querySelector('#_pickwb').onclick=()=>{
     showModal('选择挂载世界书',(mb,close)=>{
-      if(worldBooks.length===0){mb.innerHTML=`<div style="text-align:center;font-size:12px;color:var(--ink-l);padding:30px">还没有世界书</div>`;return}
+      if(worldBooks.length===0){mb.innerHTML=`<div style="text-align:center;font-size:12px;color:var(--ink-l);padding:30px">还没有自建世界书</div>`;mountStickerBook(mb,c);return}
       mb.innerHTML=worldBooks.map(w=>{
         const checked=(c.worldBookIds||[]).includes(w.id)
         return `<label class="list-item" style="cursor:pointer"><input type="checkbox" class="_wbck" value="${w.id}" ${checked?'checked':''} style="accent-color:var(--rose)"><div style="flex:1"><div style="font-size:13px;color:var(--ink)">${escHtml(w.title||'无标题')}</div><div style="font-size:11px;color:var(--ink-l);margin-top:2px">${escHtml((w.content||'').slice(0,36))}</div></div></label>`
       }).join('')+`<div class="btn-main" id="_wbselok" style="margin-top:10px">完成</div>`
+      mountStickerBook(mb,c)
       mb.querySelector('#_wbselok').onclick=()=>{c.worldBookIds=[...mb.querySelectorAll('._wbck:checked')].map(i=>i.value);saveCharList();close();render('charedit')}
     })
   }
@@ -19012,7 +19100,7 @@ pages.worldbooks=()=>{
   const body=ce('div');Object.assign(body.style,{flex:'1',overflowY:'auto',padding:'16px'})
 
   let html=`<div style="font-size:11px;color:var(--ink-l);font-style:italic;padding:0 4px 12px;line-height:1.7">世界书 = 世界的事实：人物背景、地点、术语、规则。填了触发词就只在聊天提到时注入，留空则每轮都带。互动卡片已移到预设页。</div>`
-  if(worldBooks.length===0) html+=`<div style="text-align:center;padding:30px;font-size:12px;color:var(--ink-l);font-style:italic">还没有世界书～</div>`
+  if(worldBooks.length===0) html+=`<div style="text-align:center;padding:30px;font-size:12px;color:var(--ink-l);font-style:italic">还没有自建世界书～</div>`
 
   // 渲染单个世界书卡片的函数
   const wbCard=(b,i)=>{
@@ -19120,6 +19208,7 @@ pages.worldbooks=()=>{
   `
 
   body.innerHTML=html;p.appendChild(body);app.appendChild(p)
+  mountStickerBook(body)
   // 折叠/展开分组
   body.querySelectorAll('._wbgrp-del').forEach(el=>{
     el.onclick=(e)=>{
