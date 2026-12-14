@@ -2606,16 +2606,24 @@ function nextIcon(c,s=16){return`<svg width="${s}" height="${s}" viewBox="0 0 24
 function addMusicFromFile(){
   const inp=document.createElement('input');inp.type='file';inp.accept='audio/*';inp.multiple=true
   inp.onchange=async e=>{
+    const slotId=getCurrentSlotId(),key=store._realKey('musicList')
     const files=[...e.target.files]
+    if(!files.length)return
+    const added=[]
+    let failed=0
     for(const f of files){
-      const id=await saveAudioBlob(f)
+      let id
+      try{id=await saveAudioBlob(f)}catch{failed++;continue}
       const name=f.name.replace(/\.[^.]+$/,'')
       const parts=name.split(/[-–—_]/).map(s=>s.trim())
-      musicList.push({id:uid(),title:parts[parts.length>1?1:0]||name,artist:parts.length>1?parts[0]:'未知',audioId:id,url:'',addTime:new Date().toLocaleString()})
+      added.push({id:uid(),title:parts[parts.length>1?1:0]||name,artist:parts.length>1?parts[0]:'未知',audioId:id,url:'',addTime:new Date().toLocaleString()})
     }
-    saveMusicList()
-    alert(`已添加 ${files.length} 首歌`)
-    if($('#_mplaylist'))render('music')
+    if(!(getSavesMeta().list||[]).some(s=>s.id===slotId))return
+    if(added.length)store.setRaw(key,[...store.getRaw(key,[]),...added])
+    if(getCurrentSlotId()!==slotId)return
+    if(added.length)musicList=store.getRaw(key,[])
+    alert(`已添加 ${added.length} 首歌${failed?`，${failed} 首导入失败`:''}`)
+    if(added.length&&$('#_mplaylist'))render('music')
   }
   inp.click()
 }
@@ -6658,6 +6666,62 @@ async function loadImage(idOrUrl){
   }
   // 兼容旧的base64或http链接
   return idOrUrl
+}
+
+// 角色存档里的聊天图片和其它本地图片引用需要一起迁移，否则换设备后会变成空白
+function collectLocalMediaIds(value){
+  const ids=new Set()
+  const walk=item=>{
+    if(typeof item==='string'){
+      if(/^img_[A-Za-z0-9_-]+$/.test(item))ids.add(item)
+      return
+    }
+    if(Array.isArray(item)){item.forEach(walk);return}
+    if(item&&typeof item==='object')Object.values(item).forEach(walk)
+  }
+  walk(value)
+  return [...ids]
+}
+
+async function exportLocalMedia(ids){
+  const out={}
+  for(const id of ids||[]){
+    try{
+      const blob=await imgDB.getBlob(id)
+      if(!blob)continue
+      out[id]=await new Promise((resolve,reject)=>{
+        const reader=new FileReader()
+        reader.onload=()=>resolve(reader.result)
+        reader.onerror=()=>reject(reader.error)
+        reader.readAsDataURL(blob)
+      })
+    }catch(e){
+      console.warn('聊天图片导出失败',id,e)
+    }
+  }
+  return out
+}
+
+async function importLocalMedia(media){
+  let failed=0
+  for(const id of Object.keys(media||{})){
+    const value=media[id]
+    if(!/^img_[A-Za-z0-9_-]+$/.test(id)||typeof value!=='string'||!value.startsWith('data:')){
+      failed++
+      continue
+    }
+    try{
+      const parts=value.split(',')
+      const mime=(parts[0].match(/:(.*?);/)||[])[1]||'image/png'
+      const bin=atob(parts[1]||'')
+      const bytes=new Uint8Array(bin.length)
+      for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i)
+      await imgDB.save(id,new Blob([bytes],{type:mime}))
+    }catch(e){
+      failed++
+    }
+  }
+  return failed
 }
 
 // ===== 马甲生图参考图 =====
@@ -15018,6 +15082,11 @@ mb.querySelector('#_mm_export_save').onclick = async () => {
       } catch(e) { console.log('头像导出失败', e); }
   }
 
+  // 聊天记录和记忆里可能引用本地图片库，随角色存档一起打包才能跨设备恢复
+  let media={}
+  try{media=await exportLocalMedia(collectLocalMediaIds([msgs,mem]))}
+  catch(e){console.warn('角色存档媒体导出失败',e)}
+
   const exportData = {
     appName: 'OtomePhone',
     type: 'character_save',
@@ -15025,7 +15094,8 @@ mb.querySelector('#_mm_export_save').onclick = async () => {
     exportTime: new Date().toLocaleString(),
     character: charClone,
     messages: msgs,
-    memory: mem
+    memory: mem,
+    media
   };
   
   const jsonStr = JSON.stringify(exportData, null, 2);
@@ -15102,6 +15172,10 @@ mb.querySelector('#_mm_import_save').onclick = () => {
       if(confirm(`读取到「${data.charName || '未知'}」的存档数据！\n\n点击【确定】将覆盖当前角色的人设、记忆和聊天记录！\n（此操作不可逆，原数据将被替换）`)) {
         const importedDecoration = data.character ? await importAvatarDecoration(data.character.avatarDecoration) : null;
         
+        // 先恢复存档携带的本地图片，避免消息写入后图片引用悬空
+        let failedMedia=0;
+        if (data.media && typeof data.media==='object') failedMedia=await importLocalMedia(data.media);
+
         // 1. 恢复聊天记录
         if (data.messages) saveMsgs(c.id, data.messages);
         
@@ -15138,7 +15212,7 @@ mb.querySelector('#_mm_import_save').onclick = () => {
         
         close();
         render('chat');
-        alert('角色存档导入成功！TA已恢复到存档时的完美状态！');
+        alert(`角色存档导入成功！TA已恢复到存档时的完美状态！${failedMedia?`\n\n有 ${failedMedia} 张图片恢复失败，可能显示为空白。`:''}`);
       }
     } catch(err) {
       alert('导入失败：' + err.message);
@@ -31200,10 +31274,11 @@ async function exportAllData(){
     try{ data['ot_activeApiId']=JSON.stringify(activeApiId) }catch(e){}
 
     // 2. 收集 localStorage 里的所有数据（包括 ot_、气泡 _bubble、以及自定义CSS）
+    //   IndexedDB/store 中的当前值优先，避免迁移后残留的旧 ot_* 覆盖新配置
     Object.keys(localStorage).forEach(k=>{
       if(k.includes('_autoBackups')) return;
       if(k.startsWith('ot_') || k.startsWith('_bubble') || k.startsWith('custom') || k==='activeCharId' || k==='activePersonaId'){
-        data[k] = localStorage.getItem(k);
+        if(data[k] === undefined) data[k] = localStorage.getItem(k);
       }
     });
 
