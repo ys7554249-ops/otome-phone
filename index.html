@@ -6339,6 +6339,7 @@ if(ref){
     fd.append('prompt',prompt)
     fd.append('n','1')
     if(_editSize)fd.append('size',_editSize)
+    if(imgApi.quality)fd.append('quality',imgApi.quality)
     if(refs.length>1){
       refs.forEach((r,i)=>fd.append('image[]',r.blob,'ref'+(i+1)+'.'+(r.mime.indexOf('png')>=0?'png':'jpg')))
     }else{
@@ -6368,10 +6369,13 @@ const bodyObj={
   model:imgApi.model||'dall-e-3',
   prompt:prompt,
   n:1,
-  size:imgApi.size||'1024x1024'
+  // gpt-image 只认这四种尺寸，其它尺寸（如 5:4）会被上游按未配置价格拒绝
+  size:isGptImage?((imgApi.size&&_editSize)?imgApi.size:'1024x1024'):(imgApi.size||'1024x1024')
 }
 // gpt-image-1 不支持 response_format 参数，默认就是 b64
 if(!isGptImage) bodyObj.response_format = 'b64_json'
+// 部分中转按 quality 分档计费，留空时用服务端默认
+if(imgApi.quality) bodyObj.quality = imgApi.quality
 
       const r=await fetch(base+'/images/generations',{
         signal:controller.signal,
@@ -29614,7 +29618,18 @@ function openImgApiEditor(editId){
         <div id="_naimodels" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px"></div>
       </div>
       <div class="card"><div class="card-t">尺寸</div><input class="inp" id="_iasize" value="${escHtml(cur.size||'1024x1024')}" placeholder="832x1216">
+        <div style="font-size:10px;color:var(--ink-l);margin-top:6px;line-height:1.7">OpenAI 兼容的 gpt-image 模型只支持 1024x1024、1536x1024、1024x1536、auto，填其它尺寸会报 400。NovelAI 可用下方快捷尺寸。</div>
         <div id="_naisizes" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"></div>
+      </div>
+      <div class="card"><div class="card-t">画质 quality <span style="font-size:9px;color:var(--ink-l);font-weight:400">可选</span></div>
+        <select class="inp" id="_iaquality">
+          <option value="" ${!cur.quality?'selected':''}>默认（不传）</option>
+          <option value="low" ${cur.quality==='low'?'selected':''}>low</option>
+          <option value="medium" ${cur.quality==='medium'?'selected':''}>medium</option>
+          <option value="high" ${cur.quality==='high'?'selected':''}>high</option>
+          <option value="auto" ${cur.quality==='auto'?'selected':''}>auto</option>
+        </select>
+        <div style="font-size:10px;color:var(--ink-l);margin-top:6px;line-height:1.7">部分中转按画质分档计费，报“quality not configured”时可换个档位或留默认。</div>
       </div>
       <div id="_naiadvanced" style="display:none">
         <div class="card"><div class="card-t">采样器</div><input class="inp" id="_iasampler" value="${escHtml(cur.sampler||'k_euler')}" placeholder="k_euler">
@@ -29696,7 +29711,8 @@ function openImgApiEditor(editId){
         baseUrl:baseEl.value.trim(),
         key:keyEl.value.trim(),
         model:modelEl.value.trim(),
-        size:mb.querySelector('#_iasize').value.trim()||'1024x1024'
+        size:mb.querySelector('#_iasize').value.trim()||'1024x1024',
+        quality:mb.querySelector('#_iaquality')?.value||''
       }
       if(prov==='novelai'){
         obj.sampler=mb.querySelector('#_iasampler')?.value?.trim()||'k_euler'
@@ -29722,7 +29738,8 @@ function openImgApiEditor(editId){
       const prov=provEl.value
       const tmpApi={
         provider:prov,baseUrl:baseEl.value.trim(),key:keyEl.value.trim(),
-        model:modelEl.value.trim(),size:mb.querySelector('#_iasize').value.trim()||'1024x1024'
+        model:modelEl.value.trim(),size:mb.querySelector('#_iasize').value.trim()||'1024x1024',
+        quality:mb.querySelector('#_iaquality')?.value||''
       }
       if(prov==='novelai'){
         tmpApi.sampler=mb.querySelector('#_iasampler')?.value?.trim()||'k_euler'

@@ -142,3 +142,37 @@ test('without references text-to-image keeps the generations JSON contract', asy
     assert.deepEqual(h.alerts, []);
   }
 });
+
+test('gpt-image never sends a size outside its four supported values', async () => {
+  for (const [size, expected] of [
+    ['5:4', '1024x1024'], ['1280x1024', '1024x1024'], ['1536x1024', '1536x1024'],
+    ['1024x1536', '1024x1536'], ['auto', 'auto'], ['', '1024x1024'],
+  ]) {
+    const h = setup({ model: 'gpt-image-2.6-flare', config: { size } });
+    assert.equal(await h.run(), 'data:image/png;base64,result');
+    assert.equal(JSON.parse(h.calls[0].body).size, expected);
+  }
+  // dall-e 等非 gpt-image 模型仍按用户填写的尺寸发送
+  const h = setup({ model: 'dall-e-3', config: { size: '1024x1792' } });
+  await h.run();
+  assert.equal(JSON.parse(h.calls[0].body).size, '1024x1792');
+});
+
+test('quality is forwarded when configured and omitted when empty', async () => {
+  const withQ = setup({ model: 'gpt-image-1', config: { quality: 'high' } });
+  await withQ.run();
+  assert.equal(JSON.parse(withQ.calls[0].body).quality, 'high');
+
+  const withEditQ = setup({ model: 'gpt-image-1', config: { quality: 'medium' } });
+  await withEditQ.run({ ref: 'first' });
+  assert.equal(withEditQ.calls[0].body.get('quality'), 'medium');
+
+  for (const config of [{}, { quality: '' }]) {
+    const h = setup({ model: 'gpt-image-1', config });
+    await h.run();
+    assert.equal('quality' in JSON.parse(h.calls[0].body), false);
+    const e = setup({ model: 'gpt-image-1', config });
+    await e.run({ ref: 'first' });
+    assert.equal(e.calls[0].body.has('quality'), false);
+  }
+});
