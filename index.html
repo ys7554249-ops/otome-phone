@@ -22026,7 +22026,14 @@ pages.gallery=()=>{
         <div class="_grefopt" data-m="none" style="padding:6px 12px;border-radius:12px;border:1px solid transparent;background:rgba(200,200,200,.14);font-size:11px;cursor:pointer">不用</div>
         <div class="_grefopt" data-m="char" style="padding:6px 12px;border-radius:12px;border:1px solid transparent;background:rgba(245,213,222,.35);font-size:11px;cursor:pointer;${C().refImg?'':'opacity:.45'}">角色${C().name?' · '+escHtml(C().name):''}${C().refImg?'':'（未上传）'}</div>
         <div class="_grefopt" data-m="persona" style="padding:6px 12px;border-radius:12px;border:1px solid transparent;background:rgba(196,186,212,.18);font-size:11px;cursor:pointer;${P().refImg?'':'opacity:.45'}">我${P().name?' · '+escHtml(P().name):''}${P().refImg?'':'（未上传）'}</div>
+        <div class="_grefopt" data-m="upload" style="padding:6px 12px;border-radius:12px;border:1px solid transparent;background:rgba(196,186,212,.18);font-size:11px;cursor:pointer">＋ 上传图片</div>
       </div>
+      <div id="_grefpreview" style="display:none;align-items:center;gap:10px;margin-top:10px">
+        <img id="_grefimg" style="width:56px;height:56px;border-radius:12px;object-fit:cover;border:1px solid rgba(0,0,0,.08);background:#f0f0f0">
+        <div style="font-size:10px;color:var(--ink-l);flex:1;line-height:1.6">本次生图会参考这张图的人物特征</div>
+        <div class="btn-sub" id="_grefclear" style="margin:0;padding:6px 10px;font-size:10px">移除</div>
+      </div>
+      <input type="file" id="_greffile" accept="image/*" style="display:none">
     </div>
 
     <div class="btn-main" id="_ggo" style="padding:14px;font-size:14px">✦ 生成图片</div>
@@ -22122,24 +22129,61 @@ pages.gallery=()=>{
   // 参考图三选一
   const _hasCharRef=!!charRef()
   const _hasPersonaRef=!!personaRef()
-  let grefMode=_hasCharRef?'char':(_hasPersonaRef?'persona':'none')
+  let gUploadRef=store.get('galleryRefId','')||''
+  let grefMode=gUploadRef?'upload':(_hasCharRef?'char':(_hasPersonaRef?'persona':'none'))
   const paintGRef=()=>{
     body.querySelectorAll('._grefopt').forEach(el=>{
       const on=el.dataset.m===grefMode
       el.style.border=on?'1.5px solid var(--rose)':'1px solid transparent'
-      el.style.background=on?'rgba(232,160,180,.35)':(el.dataset.m==='persona'?'rgba(196,186,212,.18)':'rgba(200,200,200,.14)')
+      el.style.background=on?'rgba(232,160,180,.35)':(el.dataset.m==='persona'||el.dataset.m==='upload'?'rgba(196,186,212,.18)':'rgba(200,200,200,.14)')
       el.style.fontWeight=on?'500':'400'
     })
   }
+  const gRefPreview=body.querySelector('#_grefpreview'),gRefImg=body.querySelector('#_grefimg')
+  const paintGRefPreview=async()=>{
+    if(!gUploadRef){gRefPreview.style.display='none';gRefImg.removeAttribute('src');return}
+    let url=''
+    try{url=await loadImage(gUploadRef)}catch(e){url=''}
+    if(url){gRefImg.src=url;gRefPreview.style.display='flex'}
+    else{
+      // 图片已被清理时，清掉失效的引用，避免带着坏图去生图
+      gUploadRef='';store.set('galleryRefId','')
+      if(grefMode==='upload')grefMode=_hasCharRef?'char':(_hasPersonaRef?'persona':'none')
+      gRefPreview.style.display='none';gRefImg.removeAttribute('src');paintGRef()
+    }
+  }
+  paintGRefPreview()
+  const gRefFile=body.querySelector('#_greffile')
   body.querySelectorAll('._grefopt').forEach(el=>{
     el.onclick=()=>{
       const m=el.dataset.m
       if(m==='char'&&!_hasCharRef){alert('当前角色还没有参考图，去「编辑角色」里上传一张');return}
       if(m==='persona'&&!_hasPersonaRef){alert('马甲还没有参考图，去「我的马甲」里上传一张');return}
+      if(m==='upload'){gRefFile.click();return}
       grefMode=m
       paintGRef()
     }
   })
+  gRefFile.onchange=async e=>{
+    const f=e.target.files&&e.target.files[0]
+    if(!f)return
+    if(!/^image\//.test(f.type||'')){alert('请选择图片文件');return}
+    if(f.size>12*1024*1024){alert('图片有点大，换一张 12MB 以内的吧');return}
+    const old=gUploadRef
+    let id=''
+    try{id=await saveRefImageFile(f,1024)}catch(err){console.log('参考图保存失败:',err)}
+    gRefFile.value=''
+    if(!id){alert('图片保存失败，请重试');return}
+    gUploadRef=id;store.set('galleryRefId',id);grefMode='upload'
+    if(old&&old!==id)dropRefImage(old)
+    paintGRef();paintGRefPreview()
+  }
+  body.querySelector('#_grefclear').onclick=()=>{
+    if(!gUploadRef)return
+    const old=gUploadRef;gUploadRef='';store.set('galleryRefId','')
+    if(grefMode==='upload')grefMode=_hasCharRef?'char':(_hasPersonaRef?'persona':'none')
+    dropRefImage(old);paintGRef();paintGRefPreview()
+  }
   paintGRef()
 
   // 异步加载IndexedDB里的图片
@@ -22167,8 +22211,9 @@ body.querySelector('#_ggo').onclick=async()=>{
   }
 
   const btn=body.querySelector('#_ggo');btn.textContent='生成中...';btn.style.opacity='.5'
-  const refId=grefMode==='char'?charRef():grefMode==='persona'?personaRef():''
-  const url=await genImage(prompt,{ref:refId,strength:grefMode==='char'?C().refStrength:P().refStrength});btn.textContent='生成图片';btn.style.opacity='1'
+  const refId=grefMode==='char'?charRef():grefMode==='persona'?personaRef():grefMode==='upload'?gUploadRef:''
+  const refStrength=grefMode==='char'?C().refStrength:grefMode==='persona'?P().refStrength:0.55
+  const url=await genImage(prompt,{ref:refId,strength:refStrength});btn.textContent='生成图片';btn.style.opacity='1'
 
   if(!url){return}
   const imgId=await saveImage(url)
