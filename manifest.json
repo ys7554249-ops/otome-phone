@@ -7,9 +7,9 @@
   "theme_color": "#e8a0b4",
   "orientation": "portrait",
   "icons": [{
-    "src": "https://s1.oururl.cn/autoupload/b7nhj/20260918/lNO0/1080X1016/mmexport1789724191807..jpg",
+    "src": "./icon.svg",
     "sizes": "512x512",
-    "type": "image/jpeg",
+    "type": "image/svg+xml",
     "purpose": "any maskable"
   }]
 }

@@ -32,7 +32,7 @@
 #app.night :is(.ot-book-state,.ot-book-reset,.ot-book-link small,.ot-book-panel p){color:#d9bcd5}
 </style>
 <meta name="theme-color" content="#fef8f4">
-<link rel="apple-touch-icon" href="https://s1.oururl.cn/autoupload/b7nhj/20260918/lNO0/1080X1016/mmexport1789724191807..jpg">
+<link rel="apple-touch-icon" href="./icon.svg">
 <link rel="manifest" href="./manifest.json">
 <link rel="stylesheet" href="./desktop-widgets.css?v=20261214-widgets-8">
 <script src="./desktop-css.js?v=20261206-remove-1"></script>
@@ -90,10 +90,9 @@ try{
 }catch(e){}
 </script>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@300;400;500;600&display=swap');
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
 html,body,#app{width:100%;height:100%;overflow:hidden;position:fixed;top:0;left:0;right:0;bottom:0}
-body{font-family:'Noto Serif SC',Georgia,serif;background:var(--cream,#fef8f4)}
+body{font-family:Georgia,'Songti SC','STSong','Noto Serif SC',serif;background:var(--cream,#fef8f4)}
 :root{--rose:#e8a0b4;--rose-l:#f5d5de;--rose-d:#c47a92;--cream:#fef8f4;--ink:#4a3a3a;--ink-l:#8a7a7a;--green:#8a9a6e;--lav:#c5b8d4;--gold:#d4a574;--bar-bg:rgba(254,248,244,.95);--bar-bg-n:rgba(42,32,53,.9);--bar-border:rgba(232,160,180,.1);--bar-border-n:rgba(200,180,220,.08)}
 #app.night~html,#app.night{--cream:#1a1224}
 html:has(#app.night){background:#1a1224 !important}
@@ -7605,7 +7604,7 @@ let _homeScreen=0 // 记住主页当前在哪屏，render时恢复
 ;(function(){
   const fab=document.createElement('div')
   fab.id='_apiFab'
-  fab.innerHTML='<img src="https://s1.oururl.cn/autoupload/b7nhj/20261002/GXOY/328X328/8b7eac8089d446549c03076699750e02.png">'
+  fab.innerHTML='<img src="./icon.svg">'
   document.body.appendChild(fab)
 
   let _fabDragged=false
@@ -22451,7 +22450,7 @@ ${userHint?'用户要求：'+userHint:'自由发挥'}
 
  // ========== 花枝 · 小手机精灵 ==========
  pages.assistant=function(){
-   const AS_IMG='https://s1.oururl.cn/autoupload/b7nhj/20261002/GXOY/328X328/8b7eac8089d446549c03076699750e02.png'
+    const AS_IMG='./icon.svg'
    const n=isN()
   const tc=n?'#f0e0f0':'var(--ink)',tc2=n?'#b8a8c8':'var(--ink-l)',rc=n?'#c8a8d0':'var(--rose)'
   const asMsgs=store.get('_assistantMsgs',[])
