@@ -129,6 +129,13 @@ input,textarea,select{font-family:'Noto Serif SC',Georgia,serif}
 #app.night ._beautyTab._active{color:#c8a8d0;border-bottom-color:#c8a8d0}
 #app.has-wall .page { background: transparent !important; }
 #app .tarea { padding: 6px 14px !important; line-height: 20px !important; }
+#_msglist{scroll-padding-block:12px;overscroll-behavior-y:contain}
+#_inputbar #_ci{min-width:0;min-height:40px;transition:border-color .18s,box-shadow .18s}
+#app #_inputbar #_ci{padding-block:9px!important}
+#_inputbar #_ci:focus{border-color:var(--rose-d)!important;box-shadow:0 0 0 3px color-mix(in srgb,var(--rose-d) 16%,transparent)}
+#_inputbar :is(#_cadd,#_creply,#_cfunc,#_csticker){transition:transform .16s ease,filter .16s ease}
+#_inputbar :is(#_cadd,#_creply,#_cfunc,#_csticker):active{transform:scale(.96);filter:brightness(.97)}
+@media(prefers-reduced-motion:reduce){#_inputbar :is(#_ci,#_cadd,#_creply,#_cfunc,#_csticker){transition:none!important;transform:none!important}}
 ._bubble:has(._card-redpacket),._bubble:has(._card-transfer),._bubble:has(._card-gift),._bubble:has(._card-call),._bubble:has(._card-videocall),._bubble:has(._card-dateinvite){background:transparent !important;border:none !important;box-shadow:none !important;padding:2px !important}
 ._card-gift,._card-redpacket,._card-transfer,._card-dateinvite{max-width:240px;min-width:200px}
 @keyframes portrait-idle{
@@ -11989,10 +11996,10 @@ else{p.style.background=bgNow()}
   Object.assign(ml.style,{
   flex:'1',
   overflowY:'auto',
-  padding:'6px 10px',
+  padding:'12px 12px 16px',
   display:'flex',
   flexDirection:'column',
-  gap:'0'
+  gap:'10px'
 })
 
   const msgs=getMsgs()
@@ -14406,6 +14413,7 @@ ${bubbleContent}${toolsHtml}</div>
       <div id="_cfunc" style="min-width:36px;height:36px;border-radius:50%;background:${n?'rgba(255,255,255,.08)':'rgba(255,255,255,.7)'};display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:18px;color:${n?'#c8a8d0':'var(--rose-d)'};flex-shrink:0;transition:transform .2s">+</div>
       <textarea id="_ci" class="tarea" rows="1" placeholder="说点什么..." style="flex:1;padding:10px 14px;border-radius:18px;background:${n?'rgba(255,255,255,.06)':'rgba(255,255,255,.52)'};border:1px solid ${n?'rgba(200,180,220,.1)':'rgba(232,160,180,.15)'};max-height:100px;color:${n?'#e8d8e8':'var(--ink)'}"></textarea>
       <div id="_cadd" style="min-width:50px;height:40px;border-radius:20px;background:${n?'rgba(255,255,255,.08)':'rgba(255,255,255,.7)'};display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:12px;color:${n?'#dbc8e2':'var(--rose-d)'}">发送</div>
+      <button id="_csticker" type="button" aria-label="表情包" title="表情包" style="flex:0 0 40px;width:40px;height:40px;padding:0;border:1px solid ${n?'rgba(200,180,220,.14)':'rgba(232,160,180,.2)'};border-radius:50%;background:${n?'rgba(255,255,255,.08)':'rgba(255,255,255,.7)'};color:${n?'#dbc8e2':'var(--rose-d)'};font:20px/1 system-ui;cursor:pointer">☺</button>
       <div id="_creply" style="min-width:50px;height:40px;border-radius:20px;background:${n?'linear-gradient(135deg,#c8a8d0,#a888b8)':'linear-gradient(135deg,var(--rose-l),var(--rose))'};display:flex;align-items:center;justify-content:center;cursor:pointer;font-size:12px;color:#fff">${draftCount ? '回复' : '推进'}</div>
     </div>
     <div id="_funcpanel" style="display:none;padding:12px 4px 4px;border-top:1px solid ${n?'rgba(200,180,220,.08)':'rgba(232,160,180,.1)'}">
@@ -17137,6 +17145,8 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
       handleFunc(el.dataset.fn)
     }
   })
+
+  $('#_csticker').onclick=()=>handleFunc('sticker')
 
   const handleFunc=async(fn)=>{
     const cName=escHtml(c.name)

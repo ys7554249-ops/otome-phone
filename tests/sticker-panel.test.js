@@ -30,8 +30,13 @@ test('sticker panel in the full chat page', { skip, timeout: 90000 }, async t =>
   const buttons = () => get('#_sticker_list').querySelectorAll('._stk_send');
   const library = () => structuredClone(run('stickers'));
   const open = () => {
-    click('#_cfunc');
-    click('._fp[data-fn="sticker"]');
+    const sticker=get('#_csticker'),reply=get('#_creply');
+    assert.equal(sticker.tagName,'BUTTON');
+    assert.equal(sticker.getAttribute('aria-label'),'表情包');
+    assert.equal(sticker.parentElement.children[sticker.parentElement.children.length-2],sticker);
+    assert.equal(sticker.nextElementSibling,reply);
+    click('#_csticker');
+    assert.ok(get('#_stk_close'),'sticker button opens the panel directly');
     // Older builds already open on the custom library.
     w.document.querySelector('#_stk_mine')?.click();
   };

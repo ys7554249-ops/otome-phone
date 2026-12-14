@@ -50,3 +50,10 @@ Entries discovered by the Agent during task execution should follow this format:
 - Context: 用户反馈角色会凭表情包图名臆测画面，并要求简单处理。
 - Instructions:
   - 此类问题优先用最小提示词修改解决，先确认请求实际携带的数据，再评估是否需要新增配置项或扩展数据管线。
+
+[Project Knowledge Summary]
+- Date: 2026-12-14
+- Context: Discovered by Agent while checking concurrent static preview requests.
+- Category: Operations & Deployment
+- Instructions:
+  - 预览服务并发加载资源偶发 404、单独请求正常时，检查后台终端的文件描述符上限。使用 1024 后可并发加载页面、脚本和样式。
