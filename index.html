@@ -13950,14 +13950,7 @@ if(_htmlCardHit){
         }
         _parts.length=0
         _parts.push(..._merged)
-        let _offlineStatus = _statusText
-        if(typeof m.thoughts==='string' && m.thoughts.trim()){
-          const thoughtLine='心声：'+m.thoughts.trim()
-          if(!/(?:^|\n)\s*(?:心声|内心)\s*[:：]/.test(_offlineStatus||'')){
-            _offlineStatus=_offlineStatus?(_offlineStatus.replace(/\s*$/,'')+'\n'+thoughtLine):thoughtLine
-          }
-        }
-        const _statusPanel = _offlineStatus ? `
+        const _statusPanel = _statusText ? `
   <details class="_statuspanel" open
     style="
       margin:4px 0 14px;
@@ -14004,7 +13997,7 @@ if(_htmlCardHit){
         user-select:text;
         font-style:italic;
       "
-    >${_fmtStatus(_offlineStatus, n)}</div>
+    >${_fmtStatus(_statusText, n)}</div>
   </details>
 ` : ''
 

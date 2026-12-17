@@ -69,13 +69,21 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
     await page.evaluate(() => fixtureEnd());
     await page.waitForFunction(() => _chatRequestsInFlight.size === 0);
     assert.equal(await page.evaluate(() => getMsgs().findLast(m => m.from === 'c').thoughts), '舍不得松开');
-    assert.match(await page.locator('#_msglist').innerText(), /舍不得松开/);
+    assert.equal(await page.locator('#_msglist ._statuspanel').count(), 0);
+    assert.doesNotMatch(await page.locator('#_msglist').innerText(), /舍不得松开/);
     assert.equal(await page.locator('._bubble-outer ._novel-header').count(), 1);
     const completed = await checkAvatars('._bubble-outer ._novel-header', 'completed');
     assert.deepEqual(completed.character, waiting.character);
     assert.deepEqual(completed.user, waiting.user);
     const finalWidth = await page.locator('._bubble-outer ._novel').evaluate(el => el.getBoundingClientRect().width);
     assert.ok(Math.abs(streamWidth - finalWidth) < 2, `stream ${streamWidth}, final ${finalWidth}`);
+    const readThought = async () => {
+      assert.equal(await page.locator('#_msglist ._readmind').count(), 1);
+      await page.locator('#_msglist ._readmind').click();
+      assert.match(await page.locator('#_mbody').innerText(), /舍不得松开/);
+      await page.locator('.modal-mask').click({ position: { x: 2, y: 2 } });
+    };
+    await readThought();
     await page.evaluate(async () => {
       await navigator.serviceWorker.ready;
       await store.set('offline-test-sentinel', 'preserved');
@@ -84,7 +92,47 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
     await page.locator('#_homeslider').waitFor();
     assert.equal(await page.evaluate(() => store.get('offline-test-sentinel')), 'preserved');
     assert.equal(await page.evaluate(() => getMsgs().findLast(m => m.from === 'c').thoughts), '舍不得松开');
-    assert.ok((await page.evaluate(() => caches.keys())).includes('otome-phone-static-20261217-offline-3'));
+    assert.ok((await page.evaluate(() => caches.keys())).includes('otome-phone-static-20261217-offline-4'));
+    await page.evaluate(() => render('chat'));
+    await readThought();
+    await page.locator('#_chatmenu').click();
+    await page.locator('#_mm_offline').click();
+    await readThought();
+    assert.equal(await page.locator('#_msglist ._statuspanel').count(), 0);
+    // Preserve model-authored status, including its own thoughts, without appending saved thoughts.
+    for (const status of ['地点：花园\n心情：期待', '地点：花园\n心声：卡片原有心声']) {
+      const original = `他走到你身边。<status>${status}</status>`;
+      await page.evaluate(text => {
+        C().offlineMode = true;
+        saveMsgs(activeCharId, [{ from:'c', text, thoughts:'舍不得松开', mode:'offline' }]);
+        render('chat');
+      }, original);
+      assert.equal(await page.locator('#_msglist ._statuspanel').count(), 1);
+      const body = await page.locator('._statuspanel-body').innerText();
+      assert.match(body, /花园/);
+      assert.match(body, status.includes('卡片原有心声') ? /卡片原有心声/ : /期待/);
+      assert.doesNotMatch(body, /舍不得松开/);
+      assert.equal(await page.evaluate(() => getMsgs()[0].text), original);
+      await readThought();
+    }
+    // Isolated legacy save: split novel, trailing card, then an online reply.
+    await page.evaluate(() => {
+      saveMsgs(activeCharId, [
+        {from:'u',text:'继续',mode:'offline'},
+        {from:'c',text:'他走近。',mode:'offline',replyTurnId:'split'},
+        {from:'c',text:'他停下。',thoughts:'舍不得松开',mode:'offline',replyTurnId:'split'},
+        {from:'c',text:'<div>附加卡片</div>',isCard:true,_isCard:true,mode:'offline',replyTurnId:'split'},
+        {from:'u',text:'到家了吗',mode:'online'},
+        {from:'c',text:'到了',thoughts:'线上保存的心声',mode:'online',replyTurnId:'online'}
+      ]);
+      render('chat');
+    });
+    assert.deepEqual(await page.locator('#_msglist ._readmind').evaluateAll(els => els.map(el => el.dataset.idx)), ['2','5']);
+    for (const [idx, thought] of [['2','舍不得松开'],['5','线上保存的心声']]) {
+      await page.locator(`._readmind[data-idx="${idx}"]`).click();
+      assert.match(await page.locator('#_mbody').innerText(), new RegExp(thought));
+      await page.locator('.modal-mask').click({ position: { x: 2, y: 2 } });
+    }
     console.log(`PASS ${viewport.width}px: menu -> offline -> send -> reply; waiting/streaming/completed avatars left/right; novel width and saved thoughts/storage preserved`);
     await context.close();
     }

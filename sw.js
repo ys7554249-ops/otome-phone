@@ -1,5 +1,5 @@
-// Release 20261217-offline-3; keep user storage and notification behavior.
-const STATIC_CACHE = 'otome-phone-static-20261217-offline-3';
+// Release 20261217-offline-4; keep user storage and notification behavior.
+const STATIC_CACHE = 'otome-phone-static-20261217-offline-4';
 
 function isCacheableStatic(request) {
   const url = new URL(request.url);
