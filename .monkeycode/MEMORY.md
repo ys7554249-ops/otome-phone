@@ -43,7 +43,14 @@ Entries discovered by the Agent during task execution should follow this format:
 - Instructions:
   - 排查 UI 故障时，从用户可见入口进行真实浏览器点击复现；内部函数调用和 mock 测试仅作为补充证据。
   - 预览验收时核对实际 served HTML、脚本与工作区版本，以及 Service Worker 和 HTTP 缓存更新；保留用户存储。
-  - 浏览器验证屏蔽外部付费网络，不读取密钥。
+- 浏览器验证屏蔽外部付费网络，不读取密钥。
+
+[User Instruction Summary]
+- Date: 2026-12-17
+- Context: 用户说「推送上去，我看看效果」后明确纠正：要推到 GitHub，不是本地预览。
+- Instructions:
+  - 用户说「推送」「推上去」时，执行 `git push` 推到 GitHub 远程仓库。
+  - 不要把「推送上去」理解成本地预览部署。
 
 [User Instruction Summary]
 - Date: 2026-12-14

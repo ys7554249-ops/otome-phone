@@ -33,7 +33,8 @@ function createHarness() {
     regenerations:_chatRegenerationsInFlight,
     bindButton:_bindChatReplyButton,
     bindStream:_bindChatStream,
-    listeners:_chatRequestListeners
+    listeners:_chatRequestListeners,
+    streamHtml:_offlineStreamHtml
   }`, context);
   vm.runInNewContext(`${turnHelpersSource[0]}\nglobalThis.turns={reply:_replyUserTurn,advance:_advanceUserTurn}`, context);
   return { api: context.api, messages, turns: context.turns };
@@ -173,6 +174,39 @@ test('stream text survives leaving and reentering, follows the new page and igno
   assert.equal(second.typing.isConnected, false);
   second.leave();
   assert.equal(api.listeners.size, 0);
+});
+
+test('offline stream html uses novel paragraphs and hides inner-thought tags', () => {
+  const { api } = createHarness();
+  const html = api.streamHtml('[状态:扶住袖口|心情:平静|心声:舍不得松开]\n他伸手扶住轮圈。\n「哥哥。」\n他仰起脸，\n「就是今日能不能多坐一会儿？');
+  assert.match(html, /<p>他伸手扶住轮圈。<\/p>/);
+  assert.match(html, /<span class="_dlg">「哥哥。」<\/span>/);
+  assert.match(html, /<span class="_dlg">「就是今日能不能多坐一会儿？<\/span>/);
+  assert.doesNotMatch(html, /心声|扶住袖口|舍不得松开/);
+  assert.match(api.streamHtml(''), /animation:typing/);
+  assert.doesNotMatch(api.streamHtml('[状态:扶住袖口|心情:平'), /状态|扶住袖口/);
+});
+
+test('offline stream paints novel markup instead of a chat bubble', () => {
+  const { api } = createHarness();
+  let typing;
+  const host = { innerHTML: '' };
+  const list = { scrollHeight: 100, scrollTop: 0, clientHeight: 100, querySelector: () => typing?.isConnected ? typing : null };
+  const append = () => (typing = {
+    isConnected: true,
+    dataset: { offline: '1' },
+    querySelector: sel => sel === '._novel' ? host : null,
+    lastElementChild: host,
+    remove() { this.isConnected = false; },
+  });
+  const leave = api.bindStream('char-a', list, append);
+  const request = api.begin('char-a');
+  request.updatePartial('[状态:低头看袖|心情:柔软|心声:我实在在想你得很]\n他伸手扶住轮圈。\n「哥哥。」');
+  assert.match(host.innerHTML, /_dlg/);
+  assert.match(host.innerHTML, /他伸手扶住轮圈/);
+  assert.doesNotMatch(host.innerHTML, /心声|低头看袖/);
+  request.finish();
+  leave();
 });
 
 test('request timeout aborts work, calls recovery, and releases only its own locks', async () => {

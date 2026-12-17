@@ -125,7 +125,24 @@ test('private chat reads only stored thoughts and groups whole-reply actions', {
       {from:'c',isCard:true,_isCard:true,text:'<div>附加卡片</div>',mode:'offline'}]);
     const count=requests.length;assert.deepEqual(ids('._regen'),[1]);assert.deepEqual(ids('._readmind'),[1]);
     click('._readmind');assert.match(doc.querySelector('#_mbody').textContent,/本来就存在的心声/);click('.modal-mask');
+    assert.match(doc.querySelector('._statuspanel')?.textContent||'',/本来就存在的心声/);
     assert.equal(requests.length,count);assert.equal(generatedThoughts,0);
+  });
+
+  await t.test('offline replies keep a leading inner-thought tag as 读心 and a status panel',async()=>{
+    run(`C().offlineMode=true;saveCharList();`);
+    set([user('见面了',false)]);
+    await ask('#_creply','[状态:扶住袖口|心情:平静|心声:舍不得松开]\n他伸手扶住轮圈。');
+    const last=msgs().at(-1);
+    assert.equal(last.mode,'offline');
+    assert.equal(last.thoughts,'舍不得松开');
+    assert.doesNotMatch(last.text,/心声|扶住袖口/);
+    assert.match(last.text,/他伸手扶住轮圈/);
+    assert.deepEqual(ids('._readmind'),[1]);
+    assert.match(doc.querySelector('._statuspanel')?.textContent||'',/舍不得松开/);
+    click('._readmind');assert.match(doc.querySelector('#_mbody').textContent,/舍不得松开/);click('.modal-mask');
+    assert.equal(generatedThoughts,0);
+    run(`C().offlineMode=false;saveCharList();`);
   });
   assert.deepEqual(errors,[]);
 });
