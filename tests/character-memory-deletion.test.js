@@ -12,12 +12,14 @@ function between(start, end) {
   return html.slice(from, to);
 }
 const code = between('let globalMemory=', 'function refreshPlaceUnlocks(')
+  + between('function _offlineHistoryText(', 'function _worldBookPromptText(')
   + between('function _recentCheckup(', 'function liveCtx(')
   + between('window.getSmartChatReply =', '// 全局单例：监听互动卡片');
 
 test('request deduplicates after filtering and trimming; summarized old facts remain recallable', async () => {
   let sent;
   const {ctx,c,messages}=harness({callLLM:async options=>{sent=options;return {ok:true,text:'继续'}}});
+  c.offlineMode=false;
   const old={from:'u',replied:true,text:'旧约定周五书店见',_memoryId:'old'};
   const recent={from:'c',text:'新的书店安排已确认',_memoryId:'recent'};
   messages.set(c.id,[old,recent,{from:'system',isSystem:true,text:'不进入请求的内部事件'},{from:'u',text:'待回复草稿'}]);

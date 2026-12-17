@@ -28,7 +28,7 @@ const source = [
 
 test('main reply flow builds its system prompt from the request character and text', () => {
   assert.match(html, /function sysPrompt\(stableOnly,c=C\(\),turnText='',contextOnly=false,memoryOptions=\{\}\)/);
-  assert.match(html, /const sys = sysPrompt\(true,c,userMsgStr\|\|'',false,\{recent\}\)/);
+  assert.match(html, /const sys = sysPrompt\(true,c,userMsgStr\|\|'',false,\{recent,worldBookHistory\}\)/);
 });
 
 function makeContext({ selectedCharacter, activeCharacter, books, messages = [] }) {

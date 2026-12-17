@@ -3091,9 +3091,9 @@ function _fillCharUser(t,c){
     .replace(/\{\{user\}\}/gi,(P().name||'用户'))
 }
 // 最近 N 条用户消息，用来判断世界书触发词
-function _recentUserText(cid,n){
+function _recentUserText(cid,n,history){
   try{
-    return getMsgs(cid).filter(m=>m.from==='u'&&m.text).slice(-(n||6)).map(m=>''+m.text).join('\n').toLowerCase()
+    return (history??getMsgs(cid)).filter(m=>m.from==='u'&&m.text).slice(-(n||6)).map(m=>''+m.text).join('\n').toLowerCase()
   }catch(e){ return '' }
 }
 // 没有触发词 = 常驻；有触发词 = 命中才注入
@@ -3102,8 +3102,20 @@ function _wbTriggersHit(b,hay){
   if(!trigs.length) return true
   return !!hay && trigs.some(t=>hay.includes(t))
 }
-function _worldBookPromptText(c,turnText){
-  const hay=(_recentUserText(c.id)+'\n'+(turnText||'')).toLowerCase()
+function _offlineHistoryText(text){
+  return String(text||'').replace(/<memory_facts\b[\s\S]*?(?:<\/memory_facts>|$)/gi,'')
+    .replace(/([\[【])([^\[\]【】\n]+)([\]】])/g,(full,open,body,close)=>{
+      if(!/^(?:状态|心情|心声|InnerThoughts|剧情时间|时间依据)\s*[:：|]/i.test(body))return full;
+      const fields=body.split(/[|｜]/).filter(s=>!/^\s*(?:心声|InnerThoughts|时间依据)\s*[:：]/i.test(s));
+      if(/^InnerThoughts\|/i.test(body))return '';
+      return fields.length?open+fields.join('|')+close:'';
+    });
+}
+function _worldBookPromptText(c,turnText,history){
+  const scan=c.offlineMode
+    ? (history??getMsgs(c.id)).filter(m=>!m.isSystem&&(m.from==='c'||m.from==='u')).map(m=>_offlineHistoryText(m.text)).join('\n')
+    : _recentUserText(c.id,6,history)
+  const hay=(scan+'\n'+(turnText||'')).toLowerCase()
   const books=(c.worldBookIds||[]).map(id=>worldBooks.find(b=>b.id===id)).filter(b=>b&&b.enabled!==false&&b.type!=='card'&&_wbTriggersHit(b,hay))
   if(!books.length) return ''
   return '\n\n【世界观背景】'+books.map(b=>'\n'+_fillCharUser(b.content||'',c)).join('')
@@ -4181,7 +4193,9 @@ function _rollbackChatReply(charId,messageSnapshot,pendingTokens){
 }
 
 function saveMsgs(cid,arr){
-  store.set(_msgKey(cid),arr.slice(-500));
+  const c=charList.find(x=>x.id===(cid||activeCharId));
+  // Preserve offline branches even after switching back to online chat.
+  store.set(_msgKey(cid),c?.offlineMode||arr.some(m=>m.mode==='offline')?arr.slice():arr.slice(-500));
 }
 
 // ===== 头像 =====
@@ -4487,18 +4501,18 @@ async function callLLM(opt){
   })();
   const _reserveTokens = (opt.maxTokens || 300) + 500;  // 留给输出 + 余量
   const _sysTokens = _estTokens(opt.system || '');
-  let _msgArr = opt.messages || [];
+  let _msgArr = [...(opt.messages || [])];
   let _msgTokens = _msgArr.reduce((s, m) => s + _estTokens(typeof m.content === 'string' ? m.content : JSON.stringify(m.content)), 0);
 
   // 如果总量超过 90% 上限，从历史前端开始裁（保留最后2条：用户消息 + 可能的系统通知）
   const _ceiling = Math.floor(_modelLimit * 0.9);
-  while(_sysTokens + _msgTokens + _reserveTokens > _ceiling && _msgArr.length > 2){
+  while(!opt.preserveHistory && _sysTokens + _msgTokens + _reserveTokens > _ceiling && _msgArr.length > 2){
     const removed = _msgArr.shift();
     _msgTokens -= _estTokens(typeof removed.content === 'string' ? removed.content : JSON.stringify(removed.content));
   }
 
   // 裁剪后可能出现孤立的 tool 结果或失去配对的 tool_calls，去掉以免API报400
-  while(_msgArr.length&&(_msgArr[0].role==='tool'||(Array.isArray(_msgArr[0].tool_calls)&&_msgArr[0].tool_calls.length))){
+  while(!opt.preserveHistory&&_msgArr.length&&(_msgArr[0].role==='tool'||(Array.isArray(_msgArr[0].tool_calls)&&_msgArr[0].tool_calls.length))){
     _msgArr.shift()
   }
 
@@ -4613,7 +4627,9 @@ async function callLLM(opt){
       try{d=raw?JSON.parse(raw):null}catch(e){}
       const apiMsg=d?.error?.message||d?.error?.detail||d?.message||d?.detail||d?.msg||d?.error||raw||'服务器没有返回具体错误信息'
       const statusHint={400:'请求参数错误',401:'API Key无效',402:'余额不足',403:'没有权限或被拦截',404:'接口地址或模型不存在',408:'请求超时',413:'内容太大',429:'请求过于频繁',500:'服务商内部错误',502:'网关错误',503:'服务暂时不可用'}[r.status]||'请查看原始错误'
-      const msg=`（API失败 ${r.status}：${statusHint}。\n服务商返回：${String(apiMsg).slice(0,600)}）`
+      const contextHint=opt.preserveHistory&&(r.status===413||/context[_ ](?:length|window)|maximum context|too many tokens|prompt.{0,30}too long|上下文.{0,20}(?:超|限制)/i.test(raw))
+        ? '当前分支完整历史超出服务商上下文或请求大小限制；聊天记录已保留，未截断重试。请选择容量足够的服务或手动新建分支。\n' : ''
+      const msg=`（${contextHint}API失败 ${r.status}：${statusHint}。\n服务商返回：${String(apiMsg).slice(0,600)}）`
       console.error('[callLLM API错误]',{status:r.status,url,provider:a.provider,model:a.model,response:d||raw})
       window._lastAIErr = `HTTP ${r.status} ${statusHint} | ${String(apiMsg).slice(0,300)} | 地址:${url} 模型:${a.model||'(未填)'}`
       return {ok:false,err:msg,text:msg}
@@ -5329,7 +5345,7 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
 }
 
   // 世界书注入（事实）：无触发词常驻，有触发词命中才注入
-  let _wbTxt=_worldBookPromptText(c,turnText)
+  let _wbTxt=_worldBookPromptText(c,turnText,memoryOptions.worldBookHistory)
 
   // 全局记忆注入
   const memText=getMemoryPromptText(c.id,memoryOptions)
@@ -11421,7 +11437,10 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     
     // 放行换头像等系统感知事件
     const chatMessages = requestOptions.history ?? getMsgs(c.id);
-    const _allHistMsgs = chatMessages.filter(m=>m.isSystem ? ((m.text||'').includes('头像')||m._dateNotice) : (m.from==='c'||(m.from==='u'&&m.replied))).slice(-maxHistoryCount);
+    // Keep keyword activation on the same turn snapshot as the generated reply.
+    const worldBookHistory=[...chatMessages,...(requestOptions.userMessages||[])];
+    const validHistory = chatMessages.filter(m=>m.isSystem ? ((m.text||'').includes('头像')||m._dateNotice) : (m.from==='c'||(m.from==='u'&&m.replied)));
+    const _allHistMsgs = c.offlineMode ? validHistory : validHistory.slice(-maxHistoryCount);
     const memoryHistory=[..._allHistMsgs,...(requestOptions.userMessages||[])]
     const eligible=e=>!memoryEventInHistory(e,memoryHistory)
     const recent=[...new Map(memoryScope.memory.keyEvents.filter(e=>e.source!=='模式切换'&&!e.summarized&&!e.pending&&eligible(e)).map(e=>[e.text,e])).values()].slice(-10)
@@ -11436,8 +11455,9 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       const q = m.quote ? `（引用了${m.quote.name}的话："${window.StickerLibrary?.brief(m.quote.text)??m.quote.text}"）\n` : '';
       // 替AI净化视角：把一大串带链接的代码，翻译成纯净的动作描述
       let cleanText = window.StickerLibrary?.brief(m.text) ?? (m.text||'');
+      if(c.offlineMode) cleanText=_offlineHistoryText(cleanText);
       // 历史消息剥离 <status> 块，避免浪费上下文
-      cleanText = cleanText
+      if(!c.offlineMode) cleanText = cleanText
         .replace(/<(?:status|ztl|plot|StatusBar|novel_status)\b[^>]*>[\s\S]*?<\/(?:status|ztl|plot|StatusBar|novel_status)>/gi, '')
         .replace(/<details\b[^>]*>[\s\S]*?<\/(?:status|ztl|plot|StatusBar)[\s\S]*?<\/details>/gi, '')
         .trim();
@@ -11619,7 +11639,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     } else if(!requestOptions.advance) {
       hist.push({ role: 'user', content: _uText });
     }
-    const sys = sysPrompt(true,c,userMsgStr||'',false,{recent}) + '\n【图片来源规则】个人资料参考中的头像仅用于头像相关问题，不代表用户本轮发送图片、自拍或更换头像。仅以“本轮聊天附件”判断实际发图；没有附件时，不得用头像代替用户提到的照片，也不得声称看到了该照片。' + (stickerContext ? liveCtx(c)+stickerContext : '') + (requestOptions.advance ? '\n\n' + _uText : '');
+    const sys = sysPrompt(true,c,userMsgStr||'',false,{recent,worldBookHistory}) + '\n【图片来源规则】个人资料参考中的头像仅用于头像相关问题，不代表用户本轮发送图片、自拍或更换头像。仅以“本轮聊天附件”判断实际发图；没有附件时，不得用头像代替用户提到的照片，也不得声称看到了该照片。' + (stickerContext ? liveCtx(c)+stickerContext : '') + (requestOptions.advance ? '\n\n' + _uText : '');
     // 前缀缓存诊断：只要 system 变了，本轮整段历史都无法命中缓存
     try{
       const _hash = str => { let h=0; for(let i=0;i<str.length;i++) h=(h*31+str.charCodeAt(i))|0; return h }
@@ -11638,11 +11658,12 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       // 线下模式+卡片触发：两次调用，第一次正常写剧情，第二次单独生成卡片
             const storyForcedTag = '\n\n（【系统强制指令】当前是线下小说剧情模式。回复第一行必须是 [状态:当前动作|心情:当前心情|心声:此刻不会说出口的真心话]，随后按世界书状态栏格式输出状态栏（若有），再写小说剧情正文。绝对禁止输出任何HTML代码、<div>、<style>标签。互动卡片将由另一次独立调用生成，你不需要管。）';
 
-      r = await callLLM({ system: sys + storyForcedTag, messages: hist, maxTokens: 8192, onChunk:reportChunk, signal:requestOptions.signal });
+      r = await callLLM({ system: sys + storyForcedTag, messages: hist, preserveHistory:true, maxTokens: 8192, onChunk:reportChunk, signal:requestOptions.signal });
       if(!memoryScope.valid()||requestOptions.signal?.aborted)return {text:'',thoughts:'',err:'请求已取消'};
       if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text };
       // 第二次调用：只生成卡片HTML
-      const cardR = await callLLM({ system: cardPrompt + '\n\n（角色背景仅作填充参考）\n' + sys, messages: hist, maxTokens: 4000, signal:requestOptions.signal });
+      const cardR = await callLLM({ system: cardPrompt + '\n\n（角色背景仅作填充参考）\n' + sys, messages: hist, preserveHistory:true, maxTokens: 4000, signal:requestOptions.signal });
+      if(!cardR.ok) return {text:cardR.text||'',thoughts:'',err:cardR.err||cardR.text};
       if(cardR.ok){
         cardHtml = (cardR.text||'').trim().replace(/^```html\s*/gi,'').replace(/```\s*$/g,'').trim();
         if(!/^\s*</.test(cardHtml)) cardHtml = ''; // 不是HTML就丢弃
@@ -11651,7 +11672,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       // 统一单次调用（HTML预设已包含在 sysPrompt 中，渲染层会自动拆分剧情和HTML卡片）
       const maxTokens = _cardHit ? 8192 : (c.offlineMode ? 16384 : 8192);
       const finalSys = _cardHit ? (cardPrompt + '\n\n（角色背景仅作填充参考）\n' + sys) : (sys + cardPrompt);
-      r = await callLLM({ system: finalSys, messages: hist, maxTokens, onChunk:reportChunk, signal:requestOptions.signal });
+      r = await callLLM({ system: finalSys, messages: hist, preserveHistory:!!c.offlineMode, maxTokens, onChunk:reportChunk, signal:requestOptions.signal });
       if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text };
     }
 
@@ -11696,7 +11717,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     const lastTimeClear=chatMessages.findLastIndex(m=>m._chatState?.storyTimeline?.after==='');
     const timeSources = [userMsgStr, ...chatMessages.slice(lastTimeClear+1).filter(m=>m.from==='u'&&!m.isSystem&&m.replied).map(m=>m.text),
       c.personality, c.currentGreeting ? c.altGreetings?.[c.currentGreeting-1] : c.firstMsg||c.quote,
-      typeof _worldBookPromptText==='function' ? _worldBookPromptText(c,userMsgStr||'') : ''];
+      typeof _worldBookPromptText==='function' ? _worldBookPromptText(c,userMsgStr||'',worldBookHistory) : ''];
     const hasTimeEvidence = timeEvidence && timeSources.some(source=>typeof source==='string'&&source.includes(timeEvidence));
     if(timeTag){
       const timeline=timeTag[1].trim();

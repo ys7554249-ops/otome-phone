@@ -92,7 +92,7 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
     await page.locator('#_homeslider').waitFor();
     assert.equal(await page.evaluate(() => store.get('offline-test-sentinel')), 'preserved');
     assert.equal(await page.evaluate(() => getMsgs().findLast(m => m.from === 'c').thoughts), '舍不得松开');
-    assert.ok((await page.evaluate(() => caches.keys())).includes('otome-phone-static-20261217-offline-4'));
+    assert.ok((await page.evaluate(() => caches.keys())).includes('otome-phone-static-20261217-context-2'));
     await page.evaluate(() => render('chat'));
     await readThought();
     await page.locator('#_chatmenu').click();
