@@ -4013,7 +4013,7 @@ function _applyChatTypingShell(tp,c,n){
   if(c&&c.offlineMode){
     tp.dataset.offline='1'
     tp.style.cssText='width:100%;min-width:0;margin:0;padding:0 6px;box-sizing:border-box;animation:fadeIn .3s'
-    tp.innerHTML=`<div class="_novel-header">${avatarEl(c,30)}</div><div class="_offline-narration _novel${n?' _novel-night':''}" style="width:100%;min-width:0;background:transparent;border:0;box-shadow:none">${_offlineStreamHtml('')}</div>`
+    tp.innerHTML=`<div class="_novel-header" style="width:30px">${avatarEl(c,30)}</div><div class="_offline-narration _novel${n?' _novel-night':''}" style="width:100%;min-width:0;background:transparent;border:0;box-shadow:none">${_offlineStreamHtml('')}</div>`
   }else{
     if(tp.dataset) delete tp.dataset.offline
     tp.style.cssText='display:flex;align-items:flex-end;gap:8px;animation:fadeIn .3s'
@@ -14072,7 +14072,7 @@ if(_htmlCardHit){
             border:none !important;
             box-shadow:none !important;
           ">` +
-          `<div class="_novel-header">${avatarEl(c,30)}</div>` +
+          `<div class="_novel-header" style="width:30px">${avatarEl(c,30)}</div>` +
           _chapterCard +
           _statusPanel +
                     (()=>{
