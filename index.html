@@ -4012,8 +4012,8 @@ function _applyChatTypingShell(tp,c,n){
   tp.id='_typing'
   if(c&&c.offlineMode){
     tp.dataset.offline='1'
-    tp.style.cssText='display:flex;align-items:flex-start;gap:8px;width:100%;margin:0;padding:0 6px;animation:fadeIn .3s'
-    tp.innerHTML=`<div style="flex-shrink:0">${avatarEl(c,32)}</div><div class="_offline-narration _novel${n?' _novel-night':''}" style="flex:1;min-width:0">${_offlineStreamHtml('')}</div>`
+    tp.style.cssText='width:100%;min-width:0;margin:0;padding:0 6px;box-sizing:border-box;animation:fadeIn .3s'
+    tp.innerHTML=`<div class="_novel-header">${avatarEl(c,30)}</div><div class="_offline-narration _novel${n?' _novel-night':''}" style="width:100%;min-width:0;background:transparent;border:0;box-shadow:none">${_offlineStreamHtml('')}</div>`
   }else{
     if(tp.dataset) delete tp.dataset.offline
     tp.style.cssText='display:flex;align-items:flex-end;gap:8px;animation:fadeIn .3s'
@@ -11704,7 +11704,11 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
         if(timeEvidence && userMsgStr?.includes(timeEvidence)) newTimeline='';
       }else if(timeline && (c.storyTimeline || hasTimeEvidence)) newTimeline=timeline.slice(0,50);
     }
-    text=text.replace(/[\[【](?:剧情时间|时间依据)[:：][^\]\n】]*[\]】]/g,'').trim();
+    // A model may put time and private state in one tag; remove only the time fields.
+    text=text.replace(/([\[【])((?:剧情时间|时间依据)[:：][^\]\n】]*)([\]】])/g,(_,open,body,close)=>{
+      const fields=body.split(/[|｜]/).filter(field=>!/^\s*(?:剧情时间|时间依据)[:：]/.test(field));
+      return fields.length?open+fields.join('|')+close:'';
+    }).trim();
 
 let isBlocking = false;
 if(text.includes('[拉黑]')){
@@ -14068,6 +14072,7 @@ if(_htmlCardHit){
             border:none !important;
             box-shadow:none !important;
           ">` +
+          `<div class="_novel-header">${avatarEl(c,30)}</div>` +
           _chapterCard +
           _statusPanel +
                     (()=>{

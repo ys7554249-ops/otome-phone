@@ -80,3 +80,12 @@ test('offline Chinese thought tags still become saved inner thoughts', async () 
   const tagged = await reply(ctx, '<时间>午后</时间><地点>巷口</地点><心声>想拉住他</心声>\n木轮碾过青砖缝。');
   assert.equal(tagged.thoughts, '想拉住他');
 });
+
+test('combined time tag preserves private state before metadata cleanup', async () => {
+  const ctx = smartReplyContext();
+  const result = await reply(ctx, '[剧情时间:午后|状态:散步|心情:期待|心声:舍不得松开]\n他走到你身边。');
+  assert.equal(result.thoughts, '舍不得松开');
+  assert.equal(result.state.status, '散步');
+  assert.equal(result.state.mood, '期待');
+  assert.equal(result.text, '他走到你身边。');
+});
