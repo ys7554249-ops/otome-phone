@@ -4012,7 +4012,7 @@ const _chatRequestOwners=new Map()
 const _chatRequestListeners=new Map()
 function _chatPartialText(text){
   return String(text||'')
-    .replace(/<(?:memory_facts|think|thinking|analysis|UpdateVariable|JSONPatch)\b[\s\S]*?(?:<\/(?:memory_facts|think|thinking|analysis|UpdateVariable|JSONPatch)>|$)/gi,'')
+    .replace(/<(memory_facts|think|thinking|analysis|UpdateVariable|JSONPatch)(?=\s|>)[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,'')
     .replace(/[\[【](?:状态|心情|心声|InnerThoughts|剧情时间|时间依据)[:：|][^\]\n】]*(?:[\]】]|$)/gi,'')
     .replace(/<[^>]*$/g,'');
 }
@@ -4782,12 +4782,9 @@ async function callLLM(opt){
       const decoder=new TextDecoder()
       let buf=''
       let ended=false
-      let lastChunkAt=0, renderedLength=0
-      const reportStream=(force=false)=>{
+      let renderedLength=0
+      const reportStream=()=>{
         if(!opt.onChunk||controller.signal.aborted||renderedLength===fullText.length)return
-        const time=Date.now()
-        if(!force&&renderedLength&&time-lastChunkAt<50)return
-        lastChunkAt=time
         renderedLength=fullText.length
         opt.onChunk(fullText)
       }
@@ -4824,9 +4821,12 @@ async function callLLM(opt){
             ? (j.delta?.text||'')
             : (j.choices?.[0]?.delta?.content||'')
 
+          const reasoning=isClaude
+            ? (j.delta?.thinking||j.delta?.signature||'')
+            : (j.choices?.[0]?.delta?.reasoning_content||j.choices?.[0]?.delta?.reasoning||'')
+          if(delta||reasoning)progress()
           if(delta){
             fullText+=delta
-            progress()
             reportStream()
           }
 
@@ -4857,10 +4857,10 @@ async function callLLM(opt){
         }
       }
 
-      if(!ended&&!_finishReason)throw new Error('流式连接提前结束，回复未完成')
+      if(controller.signal.aborted)throw new DOMException('Aborted','AbortError')
       if(['length','max_tokens','content_filter'].includes(_finishReason))throw new Error('生成被服务商截断，回复未完成：'+_finishReason)
       if(ended) reader.cancel().catch(()=>{})
-      reportStream(true)
+      reportStream()
     }catch(streamErr){
       console.warn('[callLLM] 流式读取中断，已收集部分文本:',fullText.length,'字符',streamErr)
       if(fullText&&opt.onChunk&&!opt.signal?.aborted)opt.onChunk(fullText)
@@ -4933,7 +4933,7 @@ function _aiShowErr(err,prefix){
 function isLLMError(t){
   if(t==null) return true
   const s=String(t)
-  return /^\s*（(?:API|请求未发出|请求超时|未配置API)/.test(s) || s.includes('API失败') || s.includes('未配置API')
+  return /^\s*（(?:API|请求未发出|请求未完成|请求超时|未配置API)/.test(s) || s.includes('API失败') || s.includes('未配置API')
 }
 // 给已经写好的提示语补上真实错误尾巴
 function _aiErrTail(){
@@ -11725,11 +11725,11 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
             const storyForcedTag = '\n\n（【系统强制指令】当前是线下小说剧情模式。回复第一行必须是 [状态:当前动作|心情:当前心情|心声:此刻不会说出口的真心话]，随后按世界书状态栏格式输出状态栏（若有），再写小说剧情正文。绝对禁止输出任何HTML代码、<div>、<style>标签。互动卡片将由另一次独立调用生成，你不需要管。）';
 
       r = await callLLM({ system: sys + storyForcedTag, messages: hist, preserveHistory:true, maxTokens: 8192, onChunk:reportChunk, signal:requestOptions.signal });
-      if(!memoryScope.valid()||requestOptions.signal?.aborted)return {text:'',thoughts:'',err:'请求已取消'};
-      if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text };
+      if(!memoryScope.valid()||requestOptions.signal?.aborted)return {text:'',thoughts:'',err:'请求已取消',partialText:r.ok?r.text:r.partialText,incomplete:true};
+      if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text, partialText:r.partialText, incomplete:r.incomplete };
       // 第二次调用：只生成卡片HTML
       const cardR = await callLLM({ system: cardPrompt + '\n\n（角色背景仅作填充参考）\n' + sys, messages: hist, preserveHistory:true, maxTokens: 4000, signal:requestOptions.signal });
-      if(!cardR.ok) return {text:cardR.text||'',thoughts:'',err:cardR.err||cardR.text};
+      if(!cardR.ok) return {text:cardR.text||'',thoughts:'',err:cardR.err||cardR.text,partialText:r.text,incomplete:true};
       if(cardR.ok){
         cardHtml = (cardR.text||'').trim().replace(/^```html\s*/gi,'').replace(/```\s*$/g,'').trim();
         if(!/^\s*</.test(cardHtml)) cardHtml = ''; // 不是HTML就丢弃
@@ -11739,7 +11739,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       const maxTokens = _cardHit ? 8192 : (c.offlineMode ? 16384 : 8192);
       const finalSys = _cardHit ? (cardPrompt + '\n\n（角色背景仅作填充参考）\n' + sys) : (sys + cardPrompt);
       r = await callLLM({ system: finalSys, messages: hist, preserveHistory:!!c.offlineMode, maxTokens, onChunk:reportChunk, signal:requestOptions.signal });
-      if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text };
+      if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text, partialText:r.partialText, incomplete:r.incomplete };
     }
 
     if(!memoryScope.valid()||requestOptions.signal?.aborted)return {text:'',thoughts:'',err:'请求已取消'};
@@ -16339,6 +16339,7 @@ if(_selectMode){
       let reply=aiRes.text;
       const thoughts=aiRes.thoughts;
       if(aiRes && aiRes.err){
+        if(aiRes.partialText)request.updatePartial(aiRes.partialText);
         typing.remove();
         window._lastAIErr=aiRes.err;
         console.error('[重说失败]',aiRes.err);
@@ -16646,6 +16647,7 @@ try {
   thoughts=aiRes.thoughts
   // API 真实报错：不能把错误文案当成角色消息存进聊天，也不能消耗用户消息
   if(aiRes && aiRes.err){
+    if(aiRes.partialText)request.updatePartial(aiRes.partialText)
     if(typing.parentElement) typing.remove()
     const unsent=getMsgs(targetCharId)
     _finishPendingUserMessages(unsent,pendingTokens,false)
@@ -17410,6 +17412,7 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
             const aiRes=await window.getSmartChatReply(aiPrompt, c, request.updatePartial, {signal:request.signal})
       if(!request.active)return
       if(aiRes && aiRes.err){
+        if(aiRes.partialText)request.updatePartial(aiRes.partialText)
         try{if(tp)tp.remove()}catch(e){}
         _finishPendingUserMessages(getMsgs(targetCharId),pendingTokens,false)
         saveMsgs(targetCharId,getMsgs(targetCharId))

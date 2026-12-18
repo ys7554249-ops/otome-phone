@@ -37,6 +37,8 @@ function makeContext(extra = {}) {
   const saved = new Map();
   const context = {
     AbortController,
+    DOMException,
+    Event,
     clearTimeout,
     console: { log() {}, table() {}, warn() {}, error() {} },
     fetch: async () => { throw new Error('fetch stub was not configured'); },
@@ -229,7 +231,7 @@ test('Claude image conversion builds request blocks without mutating caller mess
   assert.deepEqual(messages, original);
 });
 
-test('stream bursts coalesce display updates and still deliver all final text for both providers', async () => {
+test('stream bursts immediately deliver every parsed prefix for both providers', async () => {
   for (const provider of ['openai', 'claude']) {
     const chunks = [];
     const events = Array.from({ length: 500 }, () => 'data: ' + JSON.stringify(provider === 'claude'
@@ -253,7 +255,7 @@ test('stream bursts coalesce display updates and still deliver all final text fo
     });
     assert.equal(result.ok, true);
     assert.equal(result.text, '字'.repeat(500));
-    assert.deepEqual(chunks, ['字', result.text]);
+    assert.deepEqual(chunks, Array.from({ length: 500 }, (_, i) => '字'.repeat(i + 1)));
   }
 });
 
@@ -369,9 +371,58 @@ test('mislabeled SSE emits text before the connection closes, even with fragment
     assert.equal(await firstText, '你好，流式');
     finish({ done: true });
     const result = await pending;
-    assert.equal(result.ok, false, 'EOF without a completion marker is incomplete');
-    assert.equal(result.partialText, '你好，流式');
+    assert.equal(result.ok, true, 'normal EOF with content is accepted');
+    assert.equal(result.text, '你好，流式');
     assert.ok(chunks.every(text => text === '你好，流式'));
+  }
+});
+
+test('every parsed chunk reaches the draft before cancellation; errors and length keep partial text', async () => {
+  for (const ending of ['abort', 'error', 'length', 'eof']) {
+    const caller = new AbortController();
+    const chunks = [];
+    let reads = 0, calls = 0;
+    const context = makeContext({
+      fetch: async () => {
+        calls++;
+        return { ok: true, headers: { get: () => 'text/event-stream' }, body: { getReader: () => ({
+          read: async () => {
+            if (++reads <= 2) return { value: new TextEncoder().encode('data: ' + JSON.stringify({ choices: [{ delta: { content: reads === 1 ? 'first' : 'last' } }] }) + '\n\n') };
+            assert.equal(chunks.at(-1), 'firstlast');
+            if (ending === 'abort') { caller.abort(); return { done: true }; }
+            if (ending === 'error') throw new TypeError('disconnected');
+            if (ending === 'length' && reads === 3) return { value: new TextEncoder().encode('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n') };
+            return { done: true };
+          }, cancel: async () => {},
+        }) } };
+      },
+    });
+    const result = await context.callLLM({ api: { key: 'fixture', model: 'fixture' }, messages: [], stream: true, signal: caller.signal, onChunk: text => chunks.push(text) });
+    assert.equal(calls, 1);
+    assert.equal(result.ok, ending === 'eof');
+    assert.equal(ending === 'eof' ? result.text : result.partialText, 'firstlast');
+    if (ending !== 'eof') assert.equal(result.incomplete, true);
+  }
+});
+
+test('reasoning renews activity without entering visible text and errors are recognized', async () => {
+  for (const provider of ['openai', 'claude']) {
+    const caller = new AbortController();
+    let progress = 0;
+    caller.signal.addEventListener('llm-progress', () => progress++);
+    const events = provider === 'claude'
+      ? [{ delta: { thinking: 'secret' } }, { delta: { signature: 'signature' } }, { delta: { text: 'visible' } }]
+      : [{ choices: [{ delta: { reasoning_content: 'secret' } }] }, { choices: [{ delta: { reasoning: 'secret' } }] }, { choices: [{ delta: { content: 'visible' } }] }];
+    const context = makeContext({ fetch: async () => new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''), { headers: { 'Content-Type': 'text/event-stream' } }) });
+    const chunks = [];
+    const result = await context.callLLM({ api: { provider, key: 'fixture', model: 'fixture' }, messages: [], stream: true, signal: caller.signal, onChunk: text => chunks.push(text) });
+    assert.equal(result.ok, true);
+    assert.equal(result.text, 'visible');
+    assert.deepEqual(chunks, ['visible']);
+    assert.equal(progress, 4);
+    vm.runInContext(extractFunction('isLLMError'), context);
+    assert.equal(context.isLLMError('（请求未完成：\n网络中断）'), true);
+    assert.equal(context.isLLMError('正常正文'), false);
   }
 });
 

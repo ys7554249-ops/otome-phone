@@ -59,6 +59,19 @@ test('advancing after deleting the latest assistant reply keeps the preceding us
   assert.deepEqual(JSON.parse(JSON.stringify(advance.events)), []);
 });
 
+test('draft filtering respects exact tag names and whitespace in closing tags', () => {
+  const { api } = createHarness();
+  const request = api.begin('filter');
+  try {
+    request.updatePartial('<analysis-result>正文</analysis-result><think>secret</think >尾部');
+    assert.equal(request.partial, '<analysis-result>正文</analysis-result>尾部');
+    request.updatePartial('<thinking mode="on">secret</thinking\n>正文<analysis>hidden');
+    assert.equal(request.partial, '正文');
+    request.updatePartial('<think>secret</analysis>still secret</think>正文');
+    assert.equal(request.partial, '正文');
+  } finally { request.finish(); }
+});
+
 test('requests serialize per character while separate characters proceed independently', () => {
   const { api } = createHarness();
   const first = api.begin('char-a');
