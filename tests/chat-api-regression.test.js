@@ -257,6 +257,53 @@ test('stream bursts coalesce display updates and still deliver all final text fo
   }
 });
 
+test('text and JSON wrappers default to five minutes and preserve explicit task timeouts', async () => {
+  const timeouts = [];
+  const context = makeContext();
+  vm.runInContext([extractFunction('askAI'), extractFunction('_parseJsonResponse'), extractFunction('askAIJson')].join('\n'), context);
+  context.callLLM = async options => { timeouts.push(options.timeout); return { ok: true, text: '{}' }; };
+  for (const fn of [context.askAI, context.askAIJson]) {
+    for (const tokens of [100, 12000]) await fn('system', 'user', tokens);
+    await fn('system', 'user', 100, null, 45000);
+  }
+  assert.deepEqual(timeouts, [300000, 300000, 45000, 300000, 300000, 45000]);
+});
+
+test('default stream idle is five minutes; only content renews it, hard limit stays fixed', async () => {
+  const timers = new Map();
+  let id = 0, reads = 0;
+  const encoder = new TextEncoder();
+  const context = makeContext({
+    setTimeout(fn, ms) { timers.set(++id, { fn, ms }); return id; },
+    clearTimeout(key) { timers.delete(key); },
+    fetch: async () => ({
+      ok: true, headers: { get: () => 'text/event-stream' },
+      body: { getReader: () => ({
+        read: async () => {
+          reads++;
+          if (reads === 1) {
+            assert.deepEqual([...timers.values()].map(t => t.ms), [300000, 1800000]);
+            return { value: encoder.encode('data: {"choices":[{"delta":{}}]}\n\n') };
+          }
+          if (reads === 2) {
+            assert.equal(id, 2, 'empty chunks do not renew idle');
+            return { value: encoder.encode('data: {"choices":[{"delta":{"content":"hello"}}]}\n\n') };
+          }
+          assert.equal(timers.has(1), false);
+          assert.equal(timers.get(2).ms, 1800000, 'hard timer never renews');
+          assert.equal(timers.get(3).ms, 300000);
+          return { value: encoder.encode('data: [DONE]\n\n') };
+        },
+        cancel: async () => {},
+      }) },
+    }),
+  });
+  const result = await context.callLLM({ api: { key: 'test', model: 'test' }, messages: [], stream: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.text, 'hello');
+  assert.equal(timers.size, 0);
+});
+
 test('API timeout covers stalled response bodies and does not accept aborted partial replies', async () => {
   for (const stream of [false, true]) {
     let expire, signal, timerCleared = false, reading;

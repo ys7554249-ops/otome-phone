@@ -4129,7 +4129,7 @@ function _bindChatReplyButton(charId,button,reply){
   }
 }
 let _chatRequestTokenCounter=0
-function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout,onCancel,onRelease}={}){
+function _beginChatRequest(charId,{regeneration=false,timeoutMs=300000,onTimeout,onCancel,onRelease}={}){
   _chatRequestOwners.get(charId)?.active
   if(!charId||_chatRequestOwners.has(charId))return null
   const controller=new AbortController()
@@ -4582,7 +4582,7 @@ async function callLLM(opt){
   if(!a||!a.key) return {ok:false,err:'（未配置API：请到「设置 → API」里填写 Base URL、API Key 和模型名）',text:'（未配置API）'}
 
   // Streaming uses a first-content deadline followed by an inactivity deadline.
-  const TIMEOUT_MS = opt.timeout || 60000
+  const TIMEOUT_MS = opt.timeout || 300000
   const controller = new AbortController()
   const abortFromCaller=()=>controller.abort()
   if(opt.signal){
@@ -4894,7 +4894,7 @@ async function callLLM(opt){
     const isAbort = e && e.name === 'AbortError'
     const isFetchError = e && e.name === 'TypeError'
     const reason = isAbort
-      ? (timedOut?`请求超时：等待有效内容超过 ${Math.round(TIMEOUT_MS/1000)} 秒，回复未完成，请重试`:'请求已停止，回复未完成')
+      ? (timedOut?`请求超时：等待有效内容超过 ${Math.round(TIMEOUT_MS/1000)} 秒（默认 5 分钟），或达到 30 分钟总时限，回复未完成，请重试`:'请求已停止，回复未完成')
       : isFetchError
       ? '浏览器无法连接接口，可能是网络中断、CORS跨域限制、Base URL错误，或接口不支持浏览器直连'
       : (e&&e.message)||String(e)||'未知网络异常'
@@ -4943,7 +4943,7 @@ function _aiErrTail(){
 
 // 快捷版：只要文本
 async function askAI(system,userMsg,maxTokens,api,timeout,onChunk,signal){
-  const autoTimeout = timeout || Math.max(60000, Math.min(180000, (maxTokens||300)*30))
+  const autoTimeout = timeout || 300000
   const r=await callLLM({api,system,messages:[{role:'user',content:userMsg}],maxTokens:maxTokens||300,timeout:autoTimeout,onChunk,signal})
   return r.text
 }
@@ -4998,8 +4998,8 @@ function _parseJsonResponse(raw){
   return null
 }
 async function askAIJson(system,userMsg,maxTokens,api,timeout,signal){
-  // 生成长文本时自动加长超时（每 1000 token 给 30 秒，最少 60 秒）
-  const autoTimeout = timeout || Math.max(60000, Math.min(180000, (maxTokens||400)*30))
+  // 首内容及有效文本间隔默认最多等待 5 分钟，保留任务显式超时。
+  const autoTimeout = timeout || 300000
   const r=await callLLM({api,system:system||'只返回JSON',messages:[{role:'user',content:userMsg}],maxTokens:maxTokens||400,timeout:autoTimeout,signal})
   if(!r.ok){
     window._lastAIErr=String(r.err||r.text||'').replace(/^（|）$/g,'').trim()

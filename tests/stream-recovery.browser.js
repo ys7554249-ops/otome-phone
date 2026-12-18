@@ -20,7 +20,7 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
       activeApiId='fixture'; embApi={}; ttsApi={};
       store.set('streamDisplay',true); store.set('autoVoiceEnabled',false); store.set('autoBgMsgEnabled',false);
       const nativeTimeout=window.setTimeout;
-      window.setTimeout=(fn,ms,...args)=>nativeTimeout(fn,ms===60000?1000:ms===180000?1600:ms,...args);
+      window.setTimeout=(fn,ms,...args)=>nativeTimeout(fn,ms===300000?1000:ms,...args);
       const nativeFetch=window.fetch;
       window.fetch=(url,options)=>{
         if(!String(url).startsWith('https://fixture.invalid/'))return nativeFetch(url,options);

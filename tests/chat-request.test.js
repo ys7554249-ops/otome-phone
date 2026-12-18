@@ -10,7 +10,7 @@ assert.ok(helperSource, 'chat request lifecycle helpers exist');
 const turnHelpersSource = html.match(/function _replyUserTurn\(messages\)[\s\S]*?(?=\/\/ 每轮都会变的状态)/);
 assert.ok(turnHelpersSource, 'chat turn selection helpers exist');
 
-function createHarness() {
+function createHarness(extra = {}) {
   let uid = 0;
   const messages = new Map();
   const context = {
@@ -21,7 +21,8 @@ function createHarness() {
     AbortController,
     setTimeout,
     clearTimeout,
-    structuredClone
+    structuredClone,
+    ...extra
   };
   vm.runInNewContext(`${helperSource[0]}\nglobalThis.api={
     begin:_beginChatRequest,
@@ -75,6 +76,26 @@ test('requests serialize per character while separate characters proceed indepen
   retry.finish();
   otherCharacter.finish();
   assert.equal(api.requests.size, 0);
+});
+
+test('owner defaults to five minutes, renews idle only and retains the thirty-minute hard limit', () => {
+  const timers = new Map();
+  let id = 0;
+  const { api } = createHarness({
+    setTimeout(fn, ms) { timers.set(++id, { fn, ms }); return id; },
+    clearTimeout(key) { timers.delete(key); },
+  });
+  const request = api.begin('default');
+  assert.deepEqual([...timers.values()].map(t => t.ms), [300000, 1800000]);
+  const hardTimer = request.hardTimer;
+  const idleTimer = request.timer;
+  request.signal.dispatchEvent(new Event('llm-progress'));
+  assert.equal(timers.has(idleTimer), false);
+  assert.equal(request.hardTimer, hardTimer);
+  assert.equal(timers.get(request.timer).ms, 300000);
+  timers.get(hardTimer).fn();
+  assert.equal(request.signal.aborted, true);
+  assert.equal(timers.size, 0);
 });
 
 test('effective transport progress renews the owner deadline; silence still releases it', async () => {
