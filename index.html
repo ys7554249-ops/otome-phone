@@ -3353,7 +3353,31 @@ preference = 偏好记录（喜欢或讨厌的东西/雷点/小习惯）
 2. 相同 k 会覆盖旧值，用于更新发生变化的信息
 3. 只记录事件里明确出现的信息，绝不编造
 4. 只输出 JSON，不要任何解释文字`
-  return askAIJson('你是角色档案管理员，只输出JSON',prompt,2000,api)
+  const updates=await askAIJson('你是角色档案管理员，只输出JSON',prompt,2000,api)
+  if(!updates||Array.isArray(updates)||!MT_CATS.some(cat=>Array.isArray(updates[cat.key]))||
+    MT_CATS.some(cat=>updates[cat.key]!==undefined&&(!Array.isArray(updates[cat.key])||updates[cat.key].some(u=>!u||typeof u.k!=='string'||!u.k.trim()||typeof u.v!=='string'||!u.v.trim())))){
+    throw new Error('请求失败或档案 JSON 格式无效')
+  }
+  return updates
+}
+
+async function updateMemoryTableAfterSummary(charId, events, mem, api, isCurrent, onUpdate=()=>{}){
+  const savedSummaryTime=mem.lastSummaryTime
+  const current=()=>isCurrent()&&mem.lastSummaryTime===savedSummaryTime
+  mem.tableStatus='档案正在更新…'
+  saveGlobalMemory()
+  try{
+    // Include consolidated facts so retrying after consumed events can repair an empty table.
+    const updates=await extractMemoryTableUpdates(charId,`【已保存长期记忆】\n${mem.summary}\n【本次事件】\n${events}`,mem,api)
+    if(!current()) return
+    const changed=mergeMemoryTable(mem,updates)
+    mem.tableStatus=changed?'档案已更新':'档案已检查，无新增结构化事实'
+  }catch(e){
+    if(!current()) return
+    mem.tableStatus='档案更新失败，摘要已保存。请点击「立即提炼记忆」重试：'+e.message
+  }
+  saveGlobalMemory()
+  onUpdate()
 }
 
 // 渲染档案表面板卡片
@@ -3391,6 +3415,7 @@ function mtCardHtml(mem){
       <div class="card-t" style="margin:0">角色档案表</div>
       <div style="font-size:9px;color:var(--ink-l)">自动注入 · 提炼时自动更新</div>
     </div>
+    <div role="status" data-table-status style="font-size:11px;margin-top:8px">${escHtml(mem.tableStatus||'')}</div>
     ${inner}
   </div>`
 }
@@ -3780,7 +3805,7 @@ function getMemoryHistory(charId){
   const records=messages.map(m=>({_memoryId:m._memoryId,from:m.from,mode:m.mode,time:m.time,text:formatMemorySnippet(m.text,Infinity)})).filter(m=>m.text)
   return {total:messages.length,records}
 }
-async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}){
+async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}, onTableUpdate=()=>{}){
   const scope=captureMemoryScope(charId)
   const api=getMemApi()
   if(!api?.key){alert('请先配置聊天 API 或记忆总结 API');return false}
@@ -3823,13 +3848,14 @@ async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}){
     mem._sumFailAt=0
     saveGlobalMemory()
     onProgress(batches.length,batches.length,records.length)
+    updateMemoryTableAfterSummary(charId,'历史聊天已合并到上述长期记忆',mem,api,()=>scope.valid()&&globalMemory[key]===mem&&mem._deleteRevision===revision,onTableUpdate)
     return true
   }catch(e){
     alert('历史总结未完成，原记忆已保留：'+(e.message||e))
     return false
   }finally{_memorySummariesInFlight.delete(key)}
 }
-async function autoSummarizeMemory(charId, force = false){
+async function autoSummarizeMemory(charId, force = false, onTableUpdate=()=>{}){
   const scope=captureMemoryScope(charId)
   const api=getMemApi()
   if(!api||!api.key){
@@ -3917,13 +3943,10 @@ ${events}
     mem.summary=res
     snapshot.forEach(e=>{e.summarized=true})
     mem.lastSummaryTime=mem.lastUpdate=Date.now()
-    const savedSummaryTime=mem.lastSummaryTime
     mem._sumFailAt=0
     saveGlobalMemory()
     // The optional table request must not delay or block the summary.
-    extractMemoryTableUpdates(charId,events,mem,api).then(updates=>{
-      if(isCurrent()&&mem.lastSummaryTime===savedSummaryTime&&mergeMemoryTable(mem,updates)) saveGlobalMemory()
-    }).catch(e=>console.warn('[档案表] 更新失败:',e))
+    updateMemoryTableAfterSummary(charId,events,mem,api,isCurrent,onTableUpdate)
     return true
   }catch(e){
     if(force&&isCurrent()) alert('记忆提炼失败：'+(e.message||e))
@@ -15537,7 +15560,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
         try{
           const success=await summarizeMemoryHistory(c.id,scope.value,(done,total,count)=>{
             progress.textContent=`正在总结 ${count} 条文字消息：已完成 ${done}/${total} 批，请保持页面打开…`
-          })
+          },()=>{if(mb2.isConnected)renderMemPanel()})
           if(success){renderMemPanel();showToast('历史聊天已总结并保存到长期记忆')}
           else progress.textContent='未完成总结，原记忆已保留，可以重新尝试。'
         }finally{btn.disabled=false;scope.disabled=false}
@@ -15587,9 +15610,9 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
         btn.textContent='正在提炼中...'
         btn.style.opacity='.5'
         btn.style.pointerEvents='none'
-        const success=await autoSummarizeMemory(c.id,true)
+        const success=await autoSummarizeMemory(c.id,true,()=>{if(mb2.isConnected)renderMemPanel()})
         if(success){
-          alert('提炼成功！')
+          alert('长期记忆摘要已保存，档案更新进度请查看角色档案表。')
           renderMemPanel()
         }else{
           btn.textContent='立即提炼记忆'
