@@ -11678,7 +11678,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       _promptAdd = "\n（提示：用户在聊天中发来了一张图片。请继续完全按照你的手机卡片模板格式进行回复，所有对方消息必须完整包裹在你的卡片模板内部，切勿将格式代码泄露到卡片外部！）";
     }
 
-    // 普通回复的实时状态随本轮用户消息发送；推进只有系统指令，保留原历史角色顺序。
+    // 普通回复的实时状态随本轮用户消息发送；推进用一条不带角色台词的 user 续写请求，兼容要求末条为 user 的模型。
     const keywords=memoryQuery ? searchMemoryByKeyword(c.id,memoryQuery.slice(0,500),5,recallEligible) : [];
     const recalled=[...new Map([...semantic,...keywords].filter(recallEligible).map(e=>[e.text,e])).values()].slice(0,5);
     const memoryContext=recalled.length ? '\n\n【与当前话题相关的过往记忆】\n'+boundedMemoryText(recalled.map(e=>'· '+boundedMemoryText(e.text,1200)).join('\n'),6000) : '';
@@ -11702,7 +11702,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       }
       _parts.push({ type: 'text', text: '【本轮用户消息】\n' + _uText });
       hist.push({ role: 'user', content: _parts });
-    } else if(!requestOptions.advance) {
+    } else {
       hist.push({ role: 'user', content: _uText });
     }
     const sys = sysPrompt(true,c,userMsgStr||'',false,{recent,worldBookHistory}) + '\n【图片来源规则】个人资料参考中的头像仅用于头像相关问题，不代表用户本轮发送图片、自拍或更换头像。仅以“本轮聊天附件”判断实际发图；没有附件时，不得用头像代替用户提到的照片，也不得声称看到了该照片。' + (stickerContext ? liveCtx(c)+stickerContext : '') + (requestOptions.advance ? '\n\n' + _uText : '');

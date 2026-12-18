@@ -1,5 +1,5 @@
-// Release 20261218-stream-recovery-3; keep user storage and notification behavior.
-const STATIC_CACHE = 'otome-phone-static-20261218-stream-recovery-3';
+// Release 20261218-advance-user-turn; keep user storage and notification behavior.
+const STATIC_CACHE = 'otome-phone-static-20261218-advance-user-turn';
 
 function isCacheableStatic(request) {
   const url = new URL(request.url);

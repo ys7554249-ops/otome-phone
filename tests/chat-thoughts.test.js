@@ -83,6 +83,8 @@ test('private chat reads only stored thoughts and groups whole-reply actions', {
     const old=msgs(),lastState=w.C().status;
     const request=await ask('._regen[data-idx="4"]','重说的第一句\n重说的最后一句\n[状态:坐下|心情:开心|心声:我有点期待]');
     assert.ok(request.system.includes('系统续写指令'));
+    assert.equal(request.messages.at(-1).role,'user');
+    assert.match(request.messages.at(-1).content,/^【系统续写指令】/);
     assert.ok(!JSON.stringify(request.messages).includes('第三轮'));
     const next=msgs();assert.deepEqual(next.slice(0,3),old.slice(0,3));assert.deepEqual(next.slice(5).map(m=>m.text),old.slice(5).map(m=>m.text));
     assert.deepEqual(next.slice(3,5).map(m=>m.text),['重说的第一句','重说的最后一句']);

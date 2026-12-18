@@ -174,7 +174,7 @@ test('time evidence uses the requested character and retained user history', asy
   assert.equal((await ctx.window.getSmartChatReply('继续',c)).state.storyTimeline,'黄昏');
 });
 
-test('advance assembles retained history once and places continuation only in system instructions', async () => {
+test('advance assembles retained history once and ends with a user continuation', async () => {
   let request;
   const { ctx, c } = harness({ callLLM: async options => {
     request = options;
@@ -188,9 +188,13 @@ test('advance assembles retained history once and places continuation only in sy
     for (const history of [[user, kept, removed], [user, removed]]) {
       ctx.removeChatMessages(c, history, [removed]);
       await ctx.window.getSmartChatReply([], c, null, { advance: true, userMessages: [] });
-      assert.deepEqual(JSON.parse(JSON.stringify(request.messages)), history.filter(m => m !== removed).map(m => ({
-        role: m.from === 'u' ? 'user' : 'assistant', content: m.text,
-      })));
+      assert.deepEqual(JSON.parse(JSON.stringify(request.messages)), [
+        ...history.filter(m => m !== removed).map(m => ({
+          role: m.from === 'u' ? 'user' : 'assistant', content: m.text,
+        })),
+        { role: 'user', content: request.messages.at(-1).content },
+      ]);
+      assert.match(request.messages.at(-1).content, /^【系统续写指令】/);
       assert.match(request.system, /系统续写指令/);
       assert.match(request.system, /承接用户已经表达的内容/);
       assert.doesNotMatch(request.system, /我有一段时间没找你了|我没有说话|用户发送了一张图片/);

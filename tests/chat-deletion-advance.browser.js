@@ -55,7 +55,8 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
     const retained = await page.evaluate(() => getMsgs().filter(m => !m.isSystem).map(m => ({ role: m.from === 'u' ? 'user' : 'assistant', content: m.text })));
     response = '我们先练习自我介绍';
     const advance = await clickReply('推进');
-    assert.deepEqual(advance.filter(m => m.role !== 'system'), retained, 'advance preserves history order without an extra user turn');
+    assert.deepEqual(advance.filter(m => m.role !== 'system').slice(0, retained.length), retained, 'advance preserves history order');
+    assert.equal(advance.filter(m => m.role !== 'system').at(-1).role, 'user', 'advance ends with a user continuation');
     assert.doesNotMatch(JSON.stringify(advance), /我有一段时间没找你了|我没有说话/);
     assert.equal(advance.filter(m => m.role === 'user' && m.content === userText).length, 1);
     console.log('PASS: partial multi-bubble deletion retains user history and neutral system continuation');
@@ -63,7 +64,8 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
     await remove('收到你的安排', true);
     assert.equal(await page.evaluate(() => C().mood), '平静', 'deleting the response rolls state back');
     const allDeleted = await clickReply('推进');
-    assert.deepEqual(allDeleted.filter(m => m.role !== 'system'), [{ role: 'user', content: userText }]);
+    assert.deepEqual(allDeleted.filter(m => m.role !== 'system').slice(0, 1), [{ role: 'user', content: userText }]);
+    assert.equal(allDeleted.filter(m => m.role !== 'system').at(-1).role, 'user');
     assert.doesNotMatch(JSON.stringify(allDeleted), /收到你的安排|我们一起准备|我有一段时间没找你了|我没有说话/);
     console.log('PASS: delete-from menu removes all bubbles, rolls state back and preserves the user turn');
 
@@ -71,7 +73,8 @@ const { chromium } = require(path.join(execFileSync('npm', ['root', '-g'], { enc
     await page.evaluate(() => { C().offlineMode = true; render('chat'); });
     response = '他翻开面试资料。';
     const offline = await clickReply('推进');
-    assert.deepEqual(offline.filter(m => m.role !== 'system'), [{ role: 'user', content: '【微信消息】' + userText }]);
+    assert.deepEqual(offline.filter(m => m.role !== 'system').slice(0, 1), [{ role: 'user', content: '【微信消息】' + userText }]);
+    assert.equal(offline.filter(m => m.role !== 'system').at(-1).role, 'user');
     assert.doesNotMatch(JSON.stringify(offline), /我有一段时间没找你了|我没有说话/);
     const next = await send('先练习英文介绍');
     assert.equal(next.filter(m => m.role === 'user').length, 2, 'a real new message adds exactly one user turn');

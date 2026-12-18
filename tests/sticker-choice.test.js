@@ -146,6 +146,8 @@ test('private chat sends live mood and history; saved bubbles preserve only the 
   d.querySelector('#_creply').click();
   await until(()=>calls===8&&!ev('_chatRequestsInFlight.size'));
   assert.match(requests[7].system,/系统续写指令/);
+  assert.equal(requests[7].messages.at(-1).role,'user');
+  assert.match(requests[7].messages.at(-1).content,/^【系统续写指令】/);
   assert.equal(w.getMsgs().at(-1).text,tag(pink));
   d.querySelector(`._regen[data-idx="${before}"]`).click();
   await until(()=>calls===9&&!ev('_chatRequestsInFlight.size'));
