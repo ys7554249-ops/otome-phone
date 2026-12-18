@@ -287,7 +287,7 @@ test('API timeout covers stalled response bodies and does not accept aborted par
     });
     const pending = context.callLLM({ api: { key: 'test', model: 'test' }, messages: [], stream, timeout: 1000 });
     await started;
-    assert.equal(timerCleared, false, 'headers must not disable the timeout');
+    assert.equal(signal.aborted, false, 'body remains readable before the deadline');
     expire();
     const result = await pending;
     assert.equal(result.ok, false);
@@ -321,8 +321,10 @@ test('mislabeled SSE emits text before the connection closes, even with fragment
     });
     assert.equal(await firstText, '你好，流式');
     finish({ done: true });
-    assert.equal((await pending).text, '你好，流式');
-    assert.deepEqual(chunks, ['你好，流式']);
+    const result = await pending;
+    assert.equal(result.ok, false, 'EOF without a completion marker is incomplete');
+    assert.equal(result.partialText, '你好，流式');
+    assert.ok(chunks.every(text => text === '你好，流式'));
   }
 });
 

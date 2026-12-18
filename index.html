@@ -4010,6 +4010,13 @@ const _chatRequestsInFlight=new Set()
 const _chatRegenerationsInFlight=new Set()
 const _chatRequestOwners=new Map()
 const _chatRequestListeners=new Map()
+function _chatPartialText(text){
+  return String(text||'')
+    .replace(/<(?:memory_facts|think|thinking|analysis|UpdateVariable|JSONPatch)\b[\s\S]*?(?:<\/(?:memory_facts|think|thinking|analysis|UpdateVariable|JSONPatch)>|$)/gi,'')
+    .replace(/[\[【](?:状态|心情|心声|InnerThoughts|剧情时间|时间依据)[:：|][^\]\n】]*(?:[\]】]|$)/gi,'')
+    .replace(/<[^>]*$/g,'');
+}
+function _chatDraftKey(charId){return 'unfinished_'+_msgKey(charId)}
 function _notifyChatRequest(charId){
   for(const fn of _chatRequestListeners.get(charId)||[]){
     try{fn()}catch(error){console.error('[chat request state]',error)}
@@ -4058,9 +4065,24 @@ function _applyChatTypingShell(tp,c,n){
 }
 function _bindChatStream(charId,list,appendTyping){
   let typing=null
+  let draftNode=null
   const update=()=>{
     const request=_chatRequestOwners.get(charId)
-    if(!request?.active){typing?.remove();typing=null;return}
+    if(!request?.active){
+      typing?.remove();typing=null
+      const draft=typeof store!=='undefined'?store.get(_chatDraftKey(charId),null):null
+      draftNode?.remove();draftNode=null
+      if(draft?.text&&list.appendChild){
+        draftNode=document.createElement('section');draftNode.className='_unfinished-reply'
+        draftNode.style.cssText='white-space:pre-wrap;padding:14px;border:1px dashed var(--rose);border-radius:12px;margin:12px 0'
+        const title=document.createElement('strong');title.textContent='未完成回复草稿（未计入对话）'
+        const body=document.createElement('div');body.textContent=draft.text
+        const hint=document.createElement('div');hint.textContent=draft.regeneration?'原消息已保留，请在原消息菜单中重说。':'可点击回复/推进重新生成；草稿保留至下一次成功。'
+        draftNode.append(title,body,hint);list.appendChild(draftNode)
+      }
+      return
+    }
+    draftNode?.remove();draftNode=null
     if(!typing?.isConnected)typing=list.querySelector('#_typing')||appendTyping()
     if(!request.partial)return
     const atBottom=list.scrollHeight-list.scrollTop-list.clientHeight<150
@@ -4113,6 +4135,7 @@ function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout
   const controller=new AbortController()
   const scope=typeof captureMemoryScope==='function'?captureMemoryScope(charId):null
   let active=true
+  const draftKey=typeof store!=='undefined'?_chatDraftKey(charId):null
   const request={get active(){
     if(active&&request.scope&&!request.scope.valid()){
       active=false;controller.abort();finalize()
@@ -4121,7 +4144,8 @@ function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout
   },set active(value){active=value},scope,timer:null,finish:null,signal:controller.signal,partial:''}
   request.updatePartial=text=>{
     if(!request.active||_chatRequestOwners.get(charId)!==request)return
-    request.partial=text
+    request.partial=_chatPartialText(text)
+    if(draftKey&&request.partial)store.set(draftKey,{text:request.partial,regeneration,updatedAt:Date.now()})
     _notifyChatRequest(charId)
   }
   _chatRequestOwners.set(charId,request)
@@ -4129,6 +4153,8 @@ function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout
   if(regeneration)_chatRegenerationsInFlight.add(charId)
   const finalize=()=>{
     clearTimeout(request.timer)
+    clearTimeout(request.hardTimer)
+    request.signal.removeEventListener('llm-progress',armTimeout)
     if(_chatRequestOwners.get(charId)===request){
       _chatRequestOwners.delete(charId)
       _chatRequestsInFlight.delete(charId)
@@ -4137,8 +4163,9 @@ function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout
     try{if(onRelease)onRelease()}catch(error){console.error('[chat request release]',error)}
     _notifyChatRequest(charId)
   }
-  request.finish=()=>{
+  request.finish=(committed=false)=>{
     if(!request.active)return false
+    if(committed&&draftKey)store.del(draftKey)
     request.active=false
     finalize()
     return true
@@ -4151,14 +4178,21 @@ function _beginChatRequest(charId,{regeneration=false,timeoutMs=180000,onTimeout
     finally{finalize()}
     return true
   }
+  const expire=()=>{
+    if(!request.active)return
+    request.active=false
+    controller.abort()
+    try{if(onTimeout)onTimeout()}catch(error){console.error('[chat request timeout]',error)}
+    finally{finalize()}
+  }
+  const armTimeout=()=>{
+    clearTimeout(request.timer)
+    if(timeoutMs>0)request.timer=setTimeout(expire,timeoutMs)
+  }
+  request.signal.addEventListener('llm-progress',armTimeout)
+  armTimeout()
   if(timeoutMs>0){
-    request.timer=setTimeout(()=>{
-      if(!request.active)return
-      request.active=false
-      controller.abort()
-      try{if(onTimeout)onTimeout()}catch(error){console.error('[chat request timeout]',error)}
-      finally{finalize()}
-    },timeoutMs)
+    request.hardTimer=setTimeout(expire,30*60*1000)
   }
   _notifyChatRequest(charId)
   return request
@@ -4547,8 +4581,8 @@ async function callLLM(opt){
   opt.messages = _msgArr;
   if(!a||!a.key) return {ok:false,err:'（未配置API：请到「设置 → API」里填写 Base URL、API Key 和模型名）',text:'（未配置API）'}
 
-  // ===== 超时保护：默认不限时，传入 opt.timeout 时生效 =====
-  const TIMEOUT_MS = opt.timeout || 0
+  // Streaming uses a first-content deadline followed by an inactivity deadline.
+  const TIMEOUT_MS = opt.timeout || 60000
   const controller = new AbortController()
   const abortFromCaller=()=>controller.abort()
   if(opt.signal){
@@ -4556,9 +4590,15 @@ async function callLLM(opt){
     else opt.signal.addEventListener('abort',abortFromCaller,{once:true})
   }
   let timeoutId = null
-  if(TIMEOUT_MS > 0){
-    timeoutId = setTimeout(() => controller.abort(), TIMEOUT_MS)
+  let timedOut=false
+  const armTimeout=()=>{
+    clearTimeout(timeoutId)
+    timeoutId=setTimeout(()=>{timedOut=true;controller.abort()},TIMEOUT_MS)
   }
+  armTimeout()
+  const hardTimeoutId=setTimeout(()=>{timedOut=true;controller.abort()},30*60*1000)
+  const progress=()=>{armTimeout();opt.signal?.dispatchEvent(new Event('llm-progress'))}
+  opt.signal?.dispatchEvent(new Event('llm-progress'))
 
   const _rawBase=(a.baseUrl||'').replace(/\/$/,'')
   const isOfficialClaude=a.provider==='claude'&&(!_rawBase||_rawBase.includes('anthropic.com'))
@@ -4628,7 +4668,7 @@ async function callLLM(opt){
 
 
   const usageModel=a.model
-  let responseUsage=null, countResponse=false
+  let responseUsage=null, countResponse=false,fullText='',responseReader=null
   try{
     // OpenAI 兼容端点的流式响应默认不返回 usage，导致看不到缓存命中。
     // 加上 stream_options 请求 usage；个别代理不认这个字段时自动退回原请求。
@@ -4661,7 +4701,6 @@ async function callLLM(opt){
     countResponse=true
     // ===== 流式 SSE 解析 =====
     let _isStream=_stream&&/event-stream/i.test(r.headers.get('content-type')||'')
-    let responseReader=null
     const prefix=[]
     // Some proxies label SSE as text/plain or application/json. Inspect the
     // prefix incrementally and replay its bytes without waiting for EOF.
@@ -4680,7 +4719,6 @@ async function callLLM(opt){
       }
     }
     const readResponse=()=>prefix.length?Promise.resolve(prefix.shift()):responseReader.read()
-    let fullText=''
     let _streamErr=''
     let _rawTail=''
     let _finishReason=''
@@ -4788,6 +4826,7 @@ async function callLLM(opt){
 
           if(delta){
             fullText+=delta
+            progress()
             reportStream()
           }
 
@@ -4818,12 +4857,14 @@ async function callLLM(opt){
         }
       }
 
+      if(!ended&&!_finishReason)throw new Error('流式连接提前结束，回复未完成')
+      if(['length','max_tokens','content_filter'].includes(_finishReason))throw new Error('生成被服务商截断，回复未完成：'+_finishReason)
       if(ended) reader.cancel().catch(()=>{})
-      if(!_streamErr) reportStream(true)
+      reportStream(true)
     }catch(streamErr){
       console.warn('[callLLM] 流式读取中断，已收集部分文本:',fullText.length,'字符',streamErr)
+      if(fullText&&opt.onChunk&&!opt.signal?.aborted)opt.onChunk(fullText)
       if(controller.signal.aborted) throw streamErr
-      if(fullText.length>20) return {ok:true,text:fullText}
       throw streamErr
     }finally{
       clearTimeout(usageTailTimer)
@@ -4833,7 +4874,7 @@ async function callLLM(opt){
     if(_streamErr){
       const _em=`（API流式返回错误：${_streamErr}\n模型：${a.model||'(未填)'}）`
       window._lastAIErr=_em
-      return {ok:false,err:_em,text:_em}
+      return {ok:false,err:_em,text:_em,partialText:fullText,incomplete:true}
     }
     if(!fullText){
       const _em=`（API返回为空。HTTP ${r.status}；finish_reason=${_finishReason||'(无)'}${(_finishReason==='length'||_finishReason==='max_tokens')?'（输出被 max_tokens 截断）':''}${_finishReason==='content_filter'?'（被服务商内容安全策略拦截）':''}\n输出片段：${(_rawTail||'').slice(0,400)||'(空)'} 模型：${a.model||'(未填)'}）`
@@ -4853,12 +4894,12 @@ async function callLLM(opt){
     const isAbort = e && e.name === 'AbortError'
     const isFetchError = e && e.name === 'TypeError'
     const reason = isAbort
-      ? `请求超时（超过 ${Math.round(TIMEOUT_MS/1000)} 秒无响应）。可能是：\n· API 服务商响应慢或宕机\n· 单次生成内容过长（如 max_tokens 太大）\n· 网络不稳定`
+      ? (timedOut?`请求超时：等待有效内容超过 ${Math.round(TIMEOUT_MS/1000)} 秒，回复未完成，请重试`:'请求已停止，回复未完成')
       : isFetchError
       ? '浏览器无法连接接口，可能是网络中断、CORS跨域限制、Base URL错误，或接口不支持浏览器直连'
       : (e&&e.message)||String(e)||'未知网络异常'
 
-    const msg=`（请求未发出或未收到响应：
+    const msg=`（请求未完成：
 ${reason}）`
 
     console.error('[callLLM网络异常]',{
@@ -4869,9 +4910,11 @@ ${reason}）`
     })
     window._lastAIErr=msg.replace(/\n/g,' ').slice(0,400)
 
-    return {ok:false,err:msg,text:msg}
+    return {ok:false,err:msg,text:msg,partialText:fullText,incomplete:true}
   }finally{
     clearTimeout(timeoutId)
+    clearTimeout(hardTimeoutId)
+    if(responseReader){try{Promise.resolve(responseReader.cancel()).catch(()=>{})}catch{}try{responseReader.releaseLock()}catch{}}
     if(countResponse)_recordModelUsage(responseUsage,usageModel)
     if(opt.signal)opt.signal.removeEventListener('abort',abortFromCaller)
   }
@@ -16278,9 +16321,7 @@ if(_selectMode){
       sending=true
       try{
 
-       removeChatMessages(c,arr,arr.slice(roundStart,roundEnd+1).filter(m=>!m.isSystem));
-       request.scope=captureMemoryScope(targetCharId);
-       Object.assign(c,_rgBeforeState);saveCharList();
+        Object.assign(c,_rgBeforeState);saveCharList();
       
       render('chat');
       await new Promise(r=>setTimeout(r, 200));
@@ -16293,7 +16334,7 @@ if(_selectMode){
       if(_mlRegen&&activeCharId===targetCharId){_mlRegen.appendChild(_typingRegen);_mlRegen.scrollTop=_mlRegen.scrollHeight}
       const typing=_typingRegen;
       const _stStream=store.get('streamDisplay',true)
-      const aiRes=await window.getSmartChatReply(userTexts, c, _stStream?request.updatePartial:null,{signal:request.signal,history:_rgSnapMsgs.slice(0,userStart),userMessages:turnUsers,continuityHistory:_rgSnapMsgs.slice(0,roundStart),advance});
+      const aiRes=await window.getSmartChatReply(userTexts, c, request.updatePartial,{signal:request.signal,history:_rgSnapMsgs.slice(0,userStart),userMessages:turnUsers,continuityHistory:_rgSnapMsgs.slice(0,roundStart),advance});
       if(!request.active)return
       let reply=aiRes.text;
       const thoughts=aiRes.thoughts;
@@ -16304,6 +16345,8 @@ if(_selectMode){
         throw new Error('REGEN_API_FAIL');
       }
       typing.remove();
+      removeChatMessages(c,arr,arr.slice(roundStart,roundEnd+1).filter(m=>!m.isSystem));
+      request.scope=captureMemoryScope(targetCharId);
       const newArr=getMsgs(targetCharId);
       const replacements=[],replyTurnId=uid();
       const timeStr=ftime(now());
@@ -16344,7 +16387,7 @@ if(_selectMode){
       newArr.splice(roundStart,0,...replacements);
       saveMsgs(targetCharId,newArr);
 
-      request.finish()
+      request.finish(true)
       if(activeCharId===targetCharId)render('chat');
       }catch(err){
         if(request.active){
@@ -16597,7 +16640,7 @@ const texts = pending.length
 
 let aiRes, reply, thoughts;
 try {
-  aiRes=await window.getSmartChatReply(texts, c, _stStream2?request.updatePartial:null,{signal:request.signal,history:requestHistory,userMessages:pending,continuityHistory:messageSnapshot,advance:!pending.length})
+  aiRes=await window.getSmartChatReply(texts, c, request.updatePartial,{signal:request.signal,history:requestHistory,userMessages:pending,continuityHistory:messageSnapshot,advance:!pending.length})
   if(!request.active)return
   reply=aiRes.text
   thoughts=aiRes.thoughts
@@ -16966,6 +17009,7 @@ if(typing.parentElement) typing.remove()
     }
  saveMsgs(targetCharId, newArr)
  replyCommitted=true
+ if(request.active)store.del(_chatDraftKey(targetCharId))
     autoSummarizeMemory(targetCharId);
 
     // === 角色点歌：异步搜索并自动播放 ===
@@ -17363,7 +17407,7 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
       sending=true
       try{
       tp=appendTyping()
-            const aiRes=await window.getSmartChatReply(aiPrompt, c, store.get('streamDisplay',true)?request.updatePartial:null, {signal:request.signal})
+            const aiRes=await window.getSmartChatReply(aiPrompt, c, request.updatePartial, {signal:request.signal})
       if(!request.active)return
       if(aiRes && aiRes.err){
         try{if(tp)tp.remove()}catch(e){}
@@ -17422,6 +17466,7 @@ callHistoryText.push(`${c.name}：${_r2Txt}`)
       }
 
        saveMsgs(targetCharId,newArr)
+       request.finish(true)
        if(activeCharId===targetCharId){updateDraft();render('chat')}
       }catch(err){
         try{if(tp)tp.remove()}catch(e){}

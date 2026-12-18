@@ -77,6 +77,22 @@ test('requests serialize per character while separate characters proceed indepen
   assert.equal(api.requests.size, 0);
 });
 
+test('effective transport progress renews the owner deadline; silence still releases it', async () => {
+  const { api } = createHarness();
+  let expired = 0;
+  const request = api.begin('renew', { timeoutMs: 80, onTimeout: () => expired++ });
+  for (let i = 0; i < 5; i++) {
+    await new Promise(resolve => setTimeout(resolve, 30));
+    request.signal.dispatchEvent(new Event('llm-progress'));
+    assert.equal(request.active, true);
+  }
+  await new Promise(resolve => setTimeout(resolve, 110));
+  assert.equal(expired, 1);
+  assert.equal(request.signal.aborted, true);
+  assert.equal(api.requests.size, 0);
+  api.begin('renew').finish();
+});
+
 test('reentering chat reconnects the reply button to the background request and permits stop then retry', () => {
   const { api, messages } = createHarness();
   messages.set('char-a', [{ from: 'u', text: '等你回复', replied: false }]);
