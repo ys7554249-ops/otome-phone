@@ -1,5 +1,5 @@
-// Release 20261218-advance-user-turn; keep user storage and notification behavior.
-const STATIC_CACHE = 'otome-phone-static-20261218-advance-user-turn';
+// Release 20261218-full-status-bar; keep user storage and notification behavior.
+const STATIC_CACHE = 'otome-phone-static-20261218-full-status-bar';
 
 function isCacheableStatic(request) {
   const url = new URL(request.url);

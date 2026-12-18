@@ -11823,8 +11823,8 @@ if(!_hasTavernStatus){
       const kv = p.match(/^([^:：]{1,20})\s*[:：]\s*(.+)$/);
       if(!kv) continue;
       const k = kv[1].trim(), v = kv[2].trim();
-      if(/^(状态|状况|state)$/i.test(k) && !newStatus) newStatus = v.slice(0,30);
-      if(/^(心情|mood|情绪)$/i.test(k) && !newMood) newMood = v.slice(0,20);
+      if(/^(状态|状况|state)$/i.test(k) && !newStatus) newStatus = v;
+      if(/^(心情|mood|情绪)$/i.test(k) && !newMood) newMood = v;
       if(/^(心声|thoughts|内心)$/i.test(k) && !thoughts) thoughts = v.slice(0,500);
     }
     text = text.replace(/(?:^|\n)\s*(?:状态|Status|属性|当前状态|人物信息|角色状态)\s*\[[^\[\]]{10,800}\]/gi, '').trim();
@@ -11839,9 +11839,9 @@ if(!_hasTavernStatus){
   if(_blockStatusM){
     const _bc = _blockStatusM[1];
     const _bs = _bc.match(/(?:当前)?动作[:：]\s*([^\n]+)/);
-    if(_bs && !newStatus) newStatus = _bs[1].trim().slice(0,30);
+    if(_bs && !newStatus) newStatus = _bs[1].trim();
     const _bm = _bc.match(/(?:当前)?心情[:：]\s*([^\n]+)/);
-    if(_bm && !newMood) newMood = _bm[1].trim().slice(0,20);
+    if(_bm && !newMood) newMood = _bm[1].trim();
     const _bt = _bc.match(/(?:当前)?(?:心声|内心)[:：]\s*([^\n]+)/);
     if(_bt && !thoughts) thoughts = _bt[1].trim().slice(0,500);
   }
@@ -11851,7 +11851,6 @@ if(!_hasTavernStatus){
 
   if(statusMatch){
     newStatus = statusMatch[1].trim();
-    if(newStatus.length > 30) newStatus = newStatus.slice(0, 30);
   }
 
   const moodMatch =
@@ -11859,7 +11858,6 @@ if(!_hasTavernStatus){
 
   if(moodMatch){
     newMood = moodMatch[1].trim();
-    if(newMood.length > 20) newMood = newMood.slice(0, 20);
   }
 
 
@@ -11932,8 +11930,8 @@ if(!statusContentMatch && _backtickStatusRe.test(text)){
     if(_nsStatusLine){
       const _sp = _nsStatusLine[1].split('|').map(s=>s.trim());
       // _sp: [时间, 日期, 星期, 天气, 位置, 衣着, 姿势]
-      if(_sp[6] && !newStatus) newStatus = _sp[6].slice(0,30);
-      if(_sp[3] && !newMood) newMood = _sp[3].slice(0,20);
+      if(_sp[6] && !newStatus) newStatus = _sp[6];
+      if(_sp[3] && !newMood) newMood = _sp[3];
     }
     const _nsInner = statusContent.match(/\[InnerThoughts\|([^\]]+)\]/i);
     if(_nsInner && !thoughts){
@@ -11943,8 +11941,6 @@ if(!statusContentMatch && _backtickStatusRe.test(text)){
     const moodInStatus = statusContent.match(/(?:^|[\n|｜\[>])\s*(?:当前)?(?:心情|mood|feeling)\s*[:：]\s*([^<|｜\]\n]+)/i);
 if(moodInStatus){
   newMood = moodInStatus[1].replace(/<[^>]*>/g, '').trim();
-  // 限制最大长度
-  if(newMood.length > 20) newMood = newMood.slice(0, 20);
 }
 
     
@@ -11952,8 +11948,6 @@ if(moodInStatus){
     const statusInStatus = statusContent.match(/(?:状态|status|正在做|doing)[:：\s]*([^<|\n]+)/i);
 if(statusInStatus){
   newStatus = statusInStatus[1].replace(/<[^>]*>/g, '').trim();
-  // 限制最大长度
-  if(newStatus.length > 30) newStatus = newStatus.slice(0, 30);
 }
 
     
@@ -11976,14 +11970,12 @@ if(statusInStatus){
       const act = statusContent.match(/(?:动作|action|behavior)[:：\s]*([^<|\n▸►▶►]+)/i);
       if(act){
         newStatus = act[1].replace(/<[^>]*>/g, '').trim();
-        if(newStatus.length > 30) newStatus = newStatus.slice(0, 30);
       }
     }
     if(!newMood){
       const emo = statusContent.match(/(?:^|[\n|｜\[>])\s*(?:当前)?(?:情绪|emotion)\s*[:：]\s*([^<|｜\]\n▸►▶]+)/i);
       if(emo){
         newMood = emo[1].replace(/<[^>]*>/g, '').trim();
-        if(newMood.length > 20) newMood = newMood.slice(0, 20);
       }
     }
   }
@@ -12009,8 +12001,6 @@ if(statusInStatus){
   const statusMatch = text.match(/状态[:：]\s*([^|｜\n\]]+)/i);
   if(statusMatch){
     newStatus = statusMatch[1].trim();
-    // 限制最大长度
-    if(newStatus.length > 30) newStatus = newStatus.slice(0, 30);
   }
 }
 
@@ -12019,7 +12009,6 @@ if(statusInStatus){
     const moodMatch = text.match(/(?:^|[\n|｜\[])\s*心情[:：]\s*([^|｜\n\]]+)/i);
     if(moodMatch){
       newMood = moodMatch[1].trim();
-      if(newMood.length > 20) newMood = newMood.slice(0, 20);
     }
   }
   // <plot> 仅在不含 HTML 标签时才清理（含 HTML 的留给渲染器处理）
@@ -12171,7 +12160,7 @@ else{p.style.background=bgNow()}
   Object.assign(top.style,{display:'flex',alignItems:'center',padding:'10px 14px',paddingTop:'max(10px,env(safe-area-inset-top))',background:n?'var(--bar-bg-n)':'var(--bar-bg)',backdropFilter:'var(--glass-blur, blur(12px))',borderBottom:`1px solid ${n?'var(--bar-border-n)':'var(--bar-border)'}`,gap:'10px',flexShrink:'0',zIndex:'2'})
   top.innerHTML=`
     <div id="_chatback" style="padding:6px;cursor:pointer;flex-shrink:0">${I.back(n?'#c8a8d0':'var(--rose-d)')}</div>
-    <div id="_charswitcher" style="display:flex;align-items:center;gap:10px;flex:1;min-width:0;cursor:pointer;overflow:hidden">
+    <div id="_charswitcher" style="display:flex;align-items:center;gap:10px;flex:1;min-width:0;cursor:pointer">
       <div style="flex-shrink:0">${avatarEl(c,40)}</div>
       <div style="flex:1;min-width:0;overflow:hidden">
         <div style="font-size:14px;font-weight:500;color:${n?'#f0e0f0':'var(--ink)'};letter-spacing:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(c.name)}</div>
@@ -12179,14 +12168,17 @@ else{p.style.background=bgNow()}
           font-size:10px;
           color:${n?'#b8a8c8':'var(--ink-l)'};
           margin-top:2px;
+          white-space:normal;
+          display:-webkit-box;
+          -webkit-line-clamp:4;
+          -webkit-box-orient:vertical;
           overflow:hidden;
-          text-overflow:ellipsis;
-          white-space:nowrap;
           max-width:100%;
+          line-height:1.5;
+          word-break:break-word;
           cursor:pointer;
-        " title="${escHtml((c.status && c.mood) ? (c.status + ' · ' + c.mood) : (c.status || c.mood || '在线'))}" onclick="if(this.style.whiteSpace==='nowrap'){this.style.whiteSpace='normal';this.style.overflow='visible';this.textContent=this.getAttribute('title')}else{this.style.whiteSpace='nowrap';this.style.overflow='hidden';const t=this.getAttribute('title');this.textContent=t.length>30?t.slice(0,30)+'...':t}">${(() => {
+        " title="${escHtml((c.status && c.mood) ? (c.status + ' · ' + c.mood) : (c.status || c.mood || '在线'))}" onclick="const expanded=this.dataset.expanded==='1';this.dataset.expanded=expanded?'0':'1';this.style.display=expanded?'-webkit-box':'block';this.style.webkitLineClamp=expanded?'4':'unset';this.style.webkitBoxOrient=expanded?'vertical':'';this.style.overflow=expanded?'hidden':'visible'">${(() => {
   let statusText = (c.status && c.mood) ? (c.status + ' · ' + c.mood) : (c.status || c.mood || '在线')
-  if(statusText.length > 30) statusText = statusText.slice(0, 30) + '...'
   return escHtml(statusText)
 })()}
 </div>
