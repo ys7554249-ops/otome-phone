@@ -1,0 +1,24 @@
+{
+  "name": "otome-phone",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Otome Phone Android app",
+  "scripts": {
+    "prepare:www": "node scripts/prepare-www.mjs",
+    "android:add": "npm run prepare:www && npx cap add android",
+    "android:ensure": "node -e \"process.exit(require('fs').existsSync('android') ? 0 : 1)\" || npm run android:add",
+    "android:sync": "npm run prepare:www && npx cap sync android",
+    "android:build": "npm run android:sync && cd android && ./gradlew assembleDebug",
+    "android:apk": "npm run android:build"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.0.0",
+    "@capacitor/core": "8.0.0",
+    "@capacitor/filesystem": "8.0.0",
+    "@capacitor/share": "8.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "4.0.0",
+    "@capacitor/cli": "8.0.0"
+  }
+}

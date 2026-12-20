@@ -415,7 +415,11 @@ async function exportEmergencyBackup(){
   }
   if(Object.keys(data).length===0&&Object.keys(images).length===0)throw new Error('没有找到可导出的应用数据')
   data._exported_images=images
-  const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}))
+  const emergencyBlob=new Blob([JSON.stringify(data)],{type:'application/json'})
+  if(window.otomeNativeShareFile){
+    try{await window.otomeNativeShareFile(emergencyBlob,'otome_rescue_backup_'+Date.now()+'.json','紧急数据备份');return}catch(e){}
+  }
+  const url=URL.createObjectURL(emergencyBlob)
   const link=document.createElement('a')
   link.href=url
   link.download='otome_rescue_backup_'+Date.now()+'.json'
@@ -6607,7 +6611,16 @@ async function downloadImage(url,filename){
     }
   }catch(e){blob=null}
 
-  // 方法1：Web Share API（手机最靠谱）
+  // 方法1：Capacitor 原生分享（APK 内无浏览器下载目录）
+  if(blob && window.otomeNativeShareFile){
+    try{
+      await window.otomeNativeShareFile(blob,fname,'保存图片')
+      if(fallbackWindow&&!fallbackWindow.closed)fallbackWindow.close()
+      return
+    }catch(e){/* 用户取消或不支持 */}
+  }
+
+  // 方法2：Web Share API（手机最靠谱）
   if(blob && navigator.canShare){
     try{
       const file=new File([blob],fname,{type:blob.type||'image/png'})
@@ -6618,7 +6631,7 @@ async function downloadImage(url,filename){
     }catch(e){/* 用户取消或不支持 */}
   }
 
-  // 方法2：a标签下载
+  // 方法3：a标签下载
   if(blob){
     try{
       const imgBlob=blob.type&&blob.type.startsWith('image/')?blob:new Blob([blob],{type:'image/png'})
@@ -6640,7 +6653,7 @@ async function downloadImage(url,filename){
      }catch(e){}
   }
 
-  // 方法3：新标签页打开（让用户长按保存）
+  // 方法4：新标签页打开（让用户长按保存）
   if(realUrl && (realUrl.startsWith('data:')||realUrl.startsWith('blob:')||realUrl.startsWith('http'))){
     try{
        const w=fallbackWindow||window.open('')
@@ -6654,7 +6667,7 @@ async function downloadImage(url,filename){
     }catch(e){}
   }
 
-  // 方法4：兜底弹窗
+  // 方法5：兜底弹窗
   if(fallbackWindow&&!fallbackWindow.closed){fallbackWindow.close()}
   showModal('保存图片',(mb,close)=>{
     mb.innerHTML=`
@@ -15276,12 +15289,13 @@ mb.querySelector('#_mm_export_save').onclick = async () => {
       </div>
     `;
 
-    // 如果手机支持原生分享（如 iOS Safari 或部分安卓浏览器），显示原生分享按钮
-    if (navigator.canShare) {
+    // Capacitor App 和移动浏览器都优先显示原生分享按钮
+    if (window.otomeNativeShareFile || navigator.canShare) {
       const shareBtn = mb2.querySelector('#_ex_char_share');
       shareBtn.style.display = 'block';
       shareBtn.onclick = async () => {
         try {
+          if(window.otomeNativeShareFile){await window.otomeNativeShareFile(blob,fileName,`${c.name}的角色存档`);return}
           const file = new File([blob], fileName, { type: 'application/json' });
           await navigator.share({ files: [file], title: `${c.name}的角色存档` });
         } catch (e) {
@@ -24562,6 +24576,11 @@ body.querySelector('#_expbeauty')?.addEventListener('click',async()=>{
   }
 
   const blob=new Blob([JSON.stringify(data)],{type:'application/json'})
+  if(window.otomeNativeShareFile){
+    await window.otomeNativeShareFile(blob,'otome-beauty-'+new Date().toISOString().slice(0,10)+'.json','美化方案')
+    showToast('已导出美化（'+(blob.size/1024/1024).toFixed(2)+'MB）',2500)
+    return
+  }
   const url=URL.createObjectURL(blob)
   const a=document.createElement('a')
   a.href=url
@@ -31471,11 +31490,12 @@ async function exportAllData(){
         </div>
       `;
 
-      if (navigator.canShare) {
+      if (window.otomeNativeShareFile || navigator.canShare) {
         const shareBtn = mb.querySelector('#_ex_share');
         shareBtn.style.display = 'block';
         shareBtn.onclick = async () => {
           try {
+            if(window.otomeNativeShareFile){await window.otomeNativeShareFile(blob,fileName,'乙女小手机完整备份');return}
             const file = new File([blob], fileName, { type: 'application/json' });
             await navigator.share({ files: [file], title: '乙女小手机完整备份' });
           } catch (e) {}
@@ -31550,12 +31570,13 @@ function importAllData(){
   };
 
 
-    mb.querySelector('#_im_file').onclick=()=>{
+    mb.querySelector('#_im_file').onclick=async()=>{
+      if(window.otomeNativePickFile){
+        try{const f=await window.otomeNativePickFile('application/json,.json');doImport(await f.text())}catch(e){if(e.message!=='未选择文件')alert('文件读取失败：'+e.message)}
+        return;
+      }
       const ip=document.createElement('input');ip.type='file';ip.accept='application/json';
-      ip.onchange=async()=>{
-        const f=ip.files?.[0]; if(!f)return;
-        doImport(await f.text());
-      };
+      ip.onchange=async()=>{const f=ip.files?.[0];if(!f)return;doImport(await f.text())};
       ip.click();
     };
 

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Otome Phone</string>
+    <string name="title_activity_main">Otome Phone</string>
+    <string name="package_name">com.ys7554249.otomephone</string>
+    <string name="custom_url_scheme">com.ys7554249.otomephone</string>
+</resources>

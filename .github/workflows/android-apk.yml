@@ -1,0 +1,67 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '**'
+      - '!README.md'
+      - '!tests/**'
+      - '!**/*.md'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Validate web configuration
+        run: node --check native-capabilities.js
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Ensure Capacitor Android platform
+        run: npm run android:ensure
+
+      - name: Generate app icons and splash screen
+        run: npx capacitor-assets generate --android --iconBackgroundColor '#e8a0b4' --splashBackgroundColor '#fef8f4'
+
+      - name: Sync web assets
+        run: npm run android:sync
+
+      - name: Verify native bundle
+        run: |
+          test -f www/native-capabilities.js
+          test -f android/app/src/main/assets/public/native-capabilities.js
+          grep -q './native-capabilities.js' android/app/src/main/assets/public/index.html
+          grep -q "isNativePlatform" android/app/src/main/assets/public/index.html
+
+      - name: Build debug APK
+        run: cd android && ./gradlew assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: otome-phone-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

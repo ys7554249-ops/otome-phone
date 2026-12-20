@@ -1,0 +1,11 @@
+{
+  "appId": "com.ys7554249.otomephone",
+  "appName": "Otome Phone",
+  "webDir": "www",
+  "android": {
+    "backgroundColor": "#fef8f4"
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}
