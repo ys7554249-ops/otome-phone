@@ -58,7 +58,7 @@ jobs:
         run: npm run android:ensure
 
       - name: Generate app icons and splash screen
-        run: npx capacitor-assets generate --android --iconBackgroundColor '#e8a0b4' --splashBackgroundColor '#fef8f4'
+        run: npx capacitor-assets generate --android --iconBackgroundColor '#803253' --splashBackgroundColor '#fef8f4'
 
       - name: Sync web assets
         run: npm run android:sync

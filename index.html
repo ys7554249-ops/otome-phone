@@ -7538,7 +7538,8 @@ function showModal(title,buildFn){
   box.innerHTML=`<div class="modal-title" style="color:${n?'#f0e0f0':'var(--ink)'}">${escHtml(title)}</div><div id="_mbody"></div>`
   mask.appendChild(box);app.appendChild(mask)
   mask.onclick=e=>{if(e.target===mask)mask.remove()}
-  buildFn(box.querySelector('#_mbody'),()=>mask.remove())
+  const close=()=>mask.remove()
+  buildFn(box.querySelector('#_mbody'),close)
 }
 function _renderUnassignedWorldBookGroup(items,selectedIds,renderItem,surface){
   if(!items.length)return ''
@@ -7645,32 +7646,47 @@ let _curPage = null;
 let _navSkipPush = false;
 
 // 返回：优先回到真实来路，没有则用兜底页
-function goBack(fallback){
-  if(_curPage==='dungeonplay'||_curPage==='dungeons'){
-    const parent=_curPage==='dungeonplay'?'dungeons':'home'
-    while(['dungeons','dungeonplay'].includes(_navStack.at(-1)))_navStack.pop()
-    if(_navStack.at(-1)===parent)_navStack.pop()
-    _navSkipPush=true
-    history.replaceState({page:parent},'', '#'+parent)
-    render(parent)
-    return
-  }
+function _closeTopLayer(){
+  const layers=[...document.querySelectorAll('.modal-mask')]
+  const top=layers.at(-1)
+  if(!top)return false
+  top.remove()
+  return true
+}
+function _backTarget(fallback){
+  if(_curPage==='dungeonplay')return 'dungeons'
+  if(_curPage==='dungeons')return 'home'
   while(_navStack.length){
     const prev=_navStack.pop()
-    if(prev&&prev!==_curPage){_navSkipPush=true;render(prev);return}
+    if(prev&&prev!==_curPage)return prev
   }
-  render(fallback||'home')
+  return fallback||'home'
 }
-window.addEventListener('popstate', e => {
+function goBack(fallback){
+  if(_closeTopLayer())return
+  const target=_backTarget(fallback)
+  if(_curPage==='dungeonplay'||_curPage==='dungeons'){
+    while(['dungeons','dungeonplay'].includes(_navStack.at(-1)))_navStack.pop()
+    if(_navStack.at(-1)===target)_navStack.pop()
+  }
+  _navSkipPush=true
+  history.replaceState({page:target},'', '#'+target)
+  render(target)
+}
+window.otomeNativeBack=()=>{
+  if(_closeTopLayer())return true
+  if(_curPage!=='home'){
+    goBack()
+    return true
+  }
+  return false
+}
+window.addEventListener('popstate',e=>{
   if(_curPage==='dungeonplay'||_curPage==='dungeons'){
     goBack()
     return
   }
-  if(e.state && e.state.page) {
-    let page=e.state.page
-    _isPopState = true;
-    render(page);
-  }
+  if(e.state?.page){_isPopState=true;render(e.state.page)}
 });
 
 // ===== 左滑返回上一级手势 =====
@@ -7700,7 +7716,7 @@ window.addEventListener('popstate', e => {
   }
 
   document.addEventListener('touchstart',e=>{
-    if(_curPage==='home')return
+    if(_curPage==='home'&&!document.querySelector('.modal-mask'))return
     const t=e.touches[0]
     if(t.clientX>EDGE)return
     const tag=e.target.tagName

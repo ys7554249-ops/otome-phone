@@ -276,6 +276,7 @@ test('dungeon back goes to the list then home without reopening saved play', () 
   let popstate;
   const shown = [];
   const entries = [];
+  context.__modalLayers = [];
   Object.assign(context, {
     activeCharId:'c', _memKey:id=>id, _memoryViewScope:'', _memoryScopeEpoch:0, _chatRequestOwners:new Map(),
     addEventListener(type, callback) { if (type === 'popstate') popstate = callback; },
@@ -284,7 +285,11 @@ test('dungeon back goes to the list then home without reopening saved play', () 
       pushState(state) { entries.push(state); },
       replaceState(state) { entries[entries.length - 1] = state; },
     },
-    document: { getElementById: () => null },
+    document: {
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll(selector) { return selector === '.modal-mask' ? context.__modalLayers : []; },
+    },
     requestAnimationFrame() {}, _pgCleanup() {},
   });
   context.app.classList = { add() {}, remove() {} };
@@ -312,6 +317,13 @@ test('dungeon back goes to the list then home without reopening saved play', () 
   context.render('dungeonplay');
   popstate({ state: null });
   assert.equal(shown.at(-1), 'dungeons', 'a missing browser state still returns to the list');
+
+  context.render('home');
+  assert.equal(context.otomeNativeBack(), false, 'home without overlays lets Android exit');
+  const modal = { remove() { context.__modalLayers = context.__modalLayers.filter(layer => layer !== modal); } };
+  context.__modalLayers = [modal];
+  assert.equal(context.otomeNativeBack(), true, 'back closes the top modal');
+  assert.equal(context.__modalLayers.length, 0);
 });
 
 function dungeonEnv() {
