@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -26,7 +26,6 @@ const files = [
   'sticker-panel.css',
   'sticker-panel.js',
   'native-capabilities.js',
-  'icon.svg',
   'icon.png',
   'icon-192.png',
   'icon-512.png'
@@ -34,8 +33,17 @@ const files = [
 
 await mkdir(outDir, { recursive: true });
 
+const androidPublicDir = path.join(androidDir, 'app', 'src', 'main', 'assets', 'public');
 if (existsSync(path.join(androidDir, 'app', 'src', 'main', 'assets'))) {
-  await mkdir(path.join(androidDir, 'app', 'src', 'main', 'assets', 'public'), { recursive: true });
+  await mkdir(androidPublicDir, { recursive: true });
+}
+
+for (const dir of [outDir, androidPublicDir]) {
+  try {
+    await unlink(path.join(dir, 'icon.svg'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
 }
 
 for (const file of files) {

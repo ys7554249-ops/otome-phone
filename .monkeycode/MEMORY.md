@@ -71,5 +71,5 @@ Entries discovered by the Agent during task execution should follow this format:
 - Category: Build Methods
 - Instructions:
   - 修改网页源文件后运行 `npm run android:sync`，它会同时执行 `npm run prepare:www` 并把 `www` 同步到 `android/app/src/main/assets/public`。
-  - 修改图标源文件后运行 `npx capacitor-assets generate --android --iconBackgroundColor '#803253' --splashBackgroundColor '#fef8f4'`。
+  - 修改图标源文件后运行 `npx capacitor-assets generate --android --iconBackgroundColor '#cfe4ff' --splashBackgroundColor '#dcecff'`。
   - 当前环境没有 `java` 和 Android SDK，APK 编译由 GitHub Actions 的 `Build Android APK` 工作流完成。
