@@ -4525,6 +4525,124 @@ function _toClaudeMessages(messages){
     })}: {})
   }))
 }
+function _geminiNativeBase(rawBase){
+  let base=String(rawBase||'').trim().replace(/\/+$/,'')
+  if(!base) return 'https://generativelanguage.googleapis.com/v1beta'
+  base=base.replace(/\/openai$/,'')
+  if(/\/v1(?:alpha|beta)?$/.test(base)) return base
+  return base+'/v1beta'
+}
+function _geminiModelName(model){
+  return String(model||'').trim().replace(/^models\//,'')
+}
+function _geminiFinishReason(reason){
+  const value=String(reason||'').toUpperCase()
+  if(!value) return ''
+  if(value==='STOP') return 'stop'
+  if(value==='MAX_TOKENS') return 'length'
+  if(['SAFETY','RECITATION','BLOCKLIST','PROHIBITED_CONTENT','SPII','IMAGE_SAFETY'].includes(value)) return 'content_filter'
+  return value.toLowerCase()
+}
+function _geminiUsage(usage){
+  if(!usage||typeof usage!=='object') return null
+  const num=(...keys)=>{
+    for(const key of keys){
+      if(usage[key]===undefined||usage[key]===null||usage[key]==='') continue
+      const value=Number(usage[key])
+      if(Number.isFinite(value)&&value>=0) return value
+    }
+    return null
+  }
+  const prompt=num('promptTokenCount','prompt_token_count')
+  const candidates=num('candidatesTokenCount','candidates_token_count')
+  const thoughts=num('thoughtsTokenCount','thoughts_token_count')
+  const total=num('totalTokenCount','total_token_count')
+  const cached=num('cachedContentTokenCount','cached_content_token_count')
+  const out={}
+  if(prompt!==null) out.prompt_tokens=prompt
+  if(candidates!==null||thoughts!==null) out.completion_tokens=(candidates??0)+(thoughts??0)
+  if(total!==null) out.total_tokens=total
+  if(cached!==null) out.prompt_tokens_details={cached_tokens:cached}
+  return Object.keys(out).length?out:null
+}
+function _geminiMimeType(url){
+  const data=String(url||'').match(/^data:([^;,]+)/i)
+  if(data&&data[1]) return data[1].toLowerCase()
+  const ext=String(url||'').split(/[?#]/)[0].match(/\.(png|jpe?g|webp|gif|bmp)$/i)
+  if(!ext) return 'image/jpeg'
+  const value=ext[1].toLowerCase()
+  return 'image/'+(value==='jpg'?'jpeg':value)
+}
+function _geminiInlineData(url){
+  const match=String(url||'').match(/^data:([^;,]+)?;base64,(.*)$/s)
+  if(!match) return null
+  return {mimeType:match[1]||'image/jpeg',data:match[2]}
+}
+function _toGeminiContents(messages){
+  const contents=[]
+  for(const message of messages||[]){
+    if(!message) continue
+    const role=message.role==='assistant'?'model':'user'
+    const parts=[]
+    const addText=text=>{if(text!==undefined&&text!==null&&String(text)!=='')parts.push({text:String(text)})}
+    const addPart=part=>{
+      if(part==null) return
+      if(typeof part==='string'){addText(part);return}
+      if(part.type==='text'||(!part.type&&part.text!=null)){addText(part.text);return}
+      if(part.type==='image_url'&&part.image_url?.url){
+        const inline=_geminiInlineData(part.image_url.url)
+        if(inline) parts.push({inlineData:inline})
+        else parts.push({fileData:{mimeType:_geminiMimeType(part.image_url.url),fileUri:part.image_url.url}})
+        return
+      }
+      if(part.type==='image'&&part.source?.type==='base64'&&part.source.data){
+        parts.push({inlineData:{mimeType:part.source.media_type||'image/jpeg',data:part.source.data}})
+        return
+      }
+      if(part.type==='image'&&part.source?.type==='url'&&part.source.url){
+        parts.push({fileData:{mimeType:_geminiMimeType(part.source.url),fileUri:part.source.url}})
+        return
+      }
+      if(part.inlineData||part.inline_data||part.fileData||part.file_data||part.functionCall||part.function_call){
+        parts.push(part)
+        return
+      }
+      if(part.text!=null) addText(part.text)
+    }
+    if(typeof message.content==='string') addText(message.content)
+    else if(Array.isArray(message.content)) message.content.forEach(addPart)
+    else if(message.content!=null) addText(JSON.stringify(message.content))
+    if(!parts.length) continue
+    const last=contents[contents.length-1]
+    if(last&&last.role===role) last.parts.push(...parts)
+    else contents.push({role,parts})
+  }
+  return contents
+}
+async function _geminiVisionFetch(api,system,prompt,dataUrl,maxTokens){
+  const inline=_geminiInlineData(dataUrl)
+  if(!inline) return ''
+  const base=_geminiNativeBase(api.baseUrl)
+  const model=_geminiModelName(api.model)
+  const r=await fetch(base+'/models/'+encodeURIComponent(model)+':generateContent',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','x-goog-api-key':api.key},
+    body:JSON.stringify({
+      ...(system?{systemInstruction:{parts:[{text:String(system)}]}}:{}),
+      contents:[{role:'user',parts:[{inlineData:inline},{text:String(prompt||'')}]}],
+      generationConfig:{maxOutputTokens:maxTokens||200}
+    })
+  })
+  if(!r.ok){
+    let raw=''
+    try{raw=await r.text()}catch{}
+    console.warn('[Gemini识图]',r.status,raw.slice(0,300))
+    return ''
+  }
+  const d=await r.json()
+  _recordModelUsage(_geminiUsage(d.usageMetadata||d.usage_metadata),api.model)
+  return (d.candidates?.[0]?.content?.parts||[]).filter(p=>p&&!p.thought).map(p=>p.text||'').join('')
+}
 window.cacheStats = function(){
   const l = window._cacheLog || []
   if(!l.length) return console.log('[cache] 还没有请求数据')
@@ -4540,9 +4658,12 @@ async function callLLM(opt){
   const a=opt.api||getApi()
   const _oToolsRaw=Array.isArray(opt.tools)?opt.tools:[]
   // Claude 原生接口需要 tool_result 块，这里统一走文本协议，不传 tools
+  const _isGemini=!!a&&a.provider==='gemini'
   const _isClaudeApi=!!a&&a.provider==='claude'&&(!a.baseUrl||/anthropic\.com/.test(a.baseUrl||''))
   const _useTools=_oToolsRaw.length>0&&!_isClaudeApi
   const _tools=_useTools?_oToolsRaw:[]
+  const _geminiTools=_isGemini&&_tools.length>0
+  const isGeminiNative=_isGemini&&!_geminiTools
   // 带 tools 时强制非流式，避免流式 tool_calls 增量解析问题
   const _streamWanted=opt.stream!=null?!!opt.stream:store.get('streamDisplay',true)
   const _stream=_tools.length?false:_streamWanted
@@ -4551,6 +4672,7 @@ async function callLLM(opt){
   const _estTokens = s => s ? Math.ceil(s.length / 1.8) : 0;  // 中文粗估
   const _modelLimit = (() => {
     const m = (a.model||'').toLowerCase();
+    if(/gemini/.test(m)) return 1000000;
     if(/200k|long|ctx200/.test(m)) return 200000;
     if(/128k|gpt-4o|gpt-4-turbo/.test(m)) return 128000;
     if(/100k/.test(m)) return 100000;
@@ -4611,7 +4733,45 @@ async function callLLM(opt){
 
   let url,headers,body
 
-  if(isClaude){
+  if(_isGemini){
+    if(_geminiTools){
+      const rawGeminiBase=_rawBase||'https://generativelanguage.googleapis.com/v1beta'
+      const openaiBase=/\/openai$/i.test(rawGeminiBase)?rawGeminiBase:_geminiNativeBase(rawGeminiBase)+'/openai'
+      url=openaiBase+'/chat/completions'
+      headers={
+        'Content-Type':'application/json',
+        'Authorization':'Bearer '+a.key
+      }
+      const msgs = opt.system
+        ? [{role:'system',content:opt.system}, ...(opt.messages||[])]
+        : (opt.messages||[])
+      body=JSON.stringify({
+        model:_geminiModelName(a.model),
+        max_tokens:opt.maxTokens||300,
+        temperature:_apiTemperature(a.temperature),
+        stream:false,
+        messages:msgs,
+        tools:_tools,
+        tool_choice:opt.toolChoice||'auto'
+      })
+    }else{
+      const nativeBase=_geminiNativeBase(_rawBase)
+      const model=_geminiModelName(a.model)
+      url=nativeBase+'/models/'+encodeURIComponent(model)+(_stream?':streamGenerateContent?alt=sse':':generateContent')
+      headers={
+        'Content-Type':'application/json',
+        'x-goog-api-key':a.key
+      }
+      body=JSON.stringify({
+        ...(opt.system?{systemInstruction:{parts:[{text:String(opt.system)}]}}:{}),
+        contents:_toGeminiContents(opt.messages),
+        generationConfig:{
+          temperature:_apiTemperature(a.temperature),
+          maxOutputTokens:opt.maxTokens||300
+        }
+      })
+    }
+  }else if(isClaude){
     url=base+'/v1/messages'
     headers={
       'Content-Type':'application/json',
@@ -4677,7 +4837,7 @@ async function callLLM(opt){
     // OpenAI 兼容端点的流式响应默认不返回 usage，导致看不到缓存命中。
     // 加上 stream_options 请求 usage；个别代理不认这个字段时自动退回原请求。
     let _bodySend=body
-    if(_stream && !isClaude){
+    if(_stream && !isClaude && !isGeminiNative){
       try{ const _b=JSON.parse(body); _b.stream_options=Object.assign({},_b.stream_options,{include_usage:true}); _bodySend=JSON.stringify(_b) }catch(e){}
     }
     let r=await fetch(url,{method:'POST',headers,body:_bodySend,signal:controller.signal})
@@ -4748,6 +4908,24 @@ async function callLLM(opt){
       }
       const _msg=d.choices?.[0]?.message||null
       let _toolCalls=[]
+      if(isGeminiNative){
+        const _candidate=d.candidates?.[0]
+        const _parts=Array.isArray(_candidate?.content?.parts)?_candidate.content.parts:[]
+        fullText=_parts.filter(p=>p&&!p.thought).map(p=>p.text||'').join('')
+        _finishReason=_geminiFinishReason(_candidate?.finishReason)
+        responseUsage=_geminiUsage(d.usageMetadata||d.usage_metadata)
+        const _inTk=responseUsage?.prompt_tokens||0
+        const _outTk=responseUsage?.completion_tokens||0
+        _reportCache(responseUsage,_inTk)
+        if(!fullText){
+          const _blocked=d.promptFeedback?.blockReason||''
+          const _em=`（API返回了空内容。${_blocked?'安全拦截：'+_blocked+'；':''}finish_reason=${_finishReason||'(无)'}${_finishReason==='length'?'（输出被 max_tokens 截断）':''}${_finishReason==='content_filter'?'（被服务商内容安全策略拦截）':''}\n模型：${a.model||'(未填)'} 原始返回：${String(raw).slice(0,400)}）`
+          console.warn('[callLLM] Gemini 空内容',{finish_reason:_finishReason,blocked:_blocked,raw:String(raw).slice(0,600)})
+          window._lastAIErr=_em
+          return {ok:false,err:_em,text:_em,toolCalls:[],inTokens:_inTk,outTokens:_outTk}
+        }
+        return {ok:true,text:fullText,toolCalls:[],inTokens:_inTk,outTokens:_outTk}
+      }
       if(_msg){
         fullText=typeof _msg.content==='string'?_msg.content:(Array.isArray(_msg.content)?_msg.content.map(p=>p&&p.text||'').join(''):'')
         if(Array.isArray(_msg.tool_calls)){
@@ -4812,7 +4990,10 @@ async function callLLM(opt){
             ended=true
             return
           }
-          if(j.usage && Object.keys(j.usage).length)_streamUsage={..._streamUsage,...j.usage}
+          if(isGeminiNative){
+            const geminiUsage=_geminiUsage(j.usageMetadata||j.usage_metadata)
+            if(geminiUsage)_streamUsage={..._streamUsage,...geminiUsage}
+          }else if(j.usage && Object.keys(j.usage).length)_streamUsage={..._streamUsage,...j.usage}
           if(j.type==='message_start'&&j.message&&j.message.usage){
             _streamUsage={..._streamUsage,...j.message.usage}
           }
@@ -4821,11 +5002,18 @@ async function callLLM(opt){
             return
           }
 
-          const delta=isClaude
+          const geminiParts=isGeminiNative&&Array.isArray(j.candidates?.[0]?.content?.parts)?j.candidates[0].content.parts:[]
+          const geminiDelta=isGeminiNative?geminiParts.filter(p=>p&&!p.thought).map(p=>p.text||'').join(''):''
+          const geminiThought=isGeminiNative?geminiParts.filter(p=>p&&p.thought).map(p=>p.text||'').join(''):''
+          const delta=isGeminiNative
+            ? geminiDelta
+            : isClaude
             ? (j.delta?.text||'')
             : (j.choices?.[0]?.delta?.content||'')
 
-          const reasoning=isClaude
+          const reasoning=isGeminiNative
+            ? geminiThought
+            : isClaude
             ? (j.delta?.thinking||j.delta?.signature||'')
             : (j.choices?.[0]?.delta?.reasoning_content||j.choices?.[0]?.delta?.reasoning||'')
           if(delta||reasoning)progress()
@@ -4834,7 +5022,17 @@ async function callLLM(opt){
             reportStream()
           }
 
-          if(!isClaude && j.choices?.some(ch=>ch.finish_reason)){
+          if(isGeminiNative){
+            const rawFinish=j.candidates?.find?.(ch=>ch.finishReason)?.finishReason||j.candidates?.[0]?.finishReason
+            if(rawFinish){
+              _finishReason=_geminiFinishReason(rawFinish)
+              if(!_streamUsage) usageTailTimer??=setTimeout(()=>reader.cancel().catch(()=>{}),1500)
+            }
+            if(j.promptFeedback?.blockReason){
+              _streamErr='安全拦截：'+j.promptFeedback.blockReason
+              ended=true
+            }
+          }else if(!isClaude && j.choices?.some(ch=>ch.finish_reason)){
             _finishReason=j.choices.find(ch=>ch.finish_reason)?.finish_reason||''
             // Some proxies leave the connection open after finish_reason.
             usageTailTimer??=setTimeout(()=>reader.cancel().catch(()=>{}),1500)
@@ -5734,6 +5932,10 @@ async function fetchModels(apiObj,{throwOnError=false,embedding=false}={}){
       try{base=embeddingBaseUrl(apiObj.baseUrl)}catch{throw new Error('API 地址格式无效，请检查基础地址。')}
       url=base+'/models'
       headers={'Authorization':'Bearer '+apiObj.key}
+    }else if(apiObj.provider==='gemini'){
+      base=_geminiNativeBase(base)
+      url=base+'/models'
+      headers={'x-goog-api-key':apiObj.key}
     }else if(apiObj.provider==='claude'){
       if(!base) base = 'https://api.anthropic.com'
       url = base.endsWith('/v1') ? (base + '/models') : (base + '/v1/models')
@@ -5756,9 +5958,14 @@ async function fetchModels(apiObj,{throwOnError=false,embedding=false}={}){
     
     let rawList = Array.isArray(d) ? d : (d?.data ?? d?.models)
     if(!Array.isArray(rawList))throw new Error('模型列表响应格式无效，服务商需返回 data 或 models 数组。')
-    const models = rawList.map(m => {
+    const models = rawList.filter(m=>{
+      if(apiObj.provider!=='gemini'||!m||typeof m!=='object') return true
+      const methods=m.supportedGenerationMethods||m.supported_generation_methods
+      return !Array.isArray(methods)||methods.includes('generateContent')
+    }).map(m => {
       if(typeof m === 'string') return m
-      return m?.id || m?.name || m?.model || ''
+      const value=m?.id || m?.name || m?.model || ''
+      return apiObj.provider==='gemini'?String(value).replace(/^models\//,''):value
     }).filter(m=>typeof m==='string'&&m.trim())
 
     return Array.from(new Set(models)).sort()
@@ -17870,11 +18077,14 @@ const _el=historyBox.lastElementChild;if(_el){const sp=_el.querySelector('span')
                       let reply = '';
                       const api = getApi();
                       const isClaude = api.provider === 'claude';
-                      const base = (api.baseUrl || (isClaude ? 'https://api.anthropic.com' : 'https://api.openai.com/v1')).replace(/\/$/, '');
+                      const isGemini = api.provider === 'gemini';
+                      const base = (api.baseUrl || (isClaude ? 'https://api.anthropic.com' : isGemini ? 'https://generativelanguage.googleapis.com/v1beta' : 'https://api.openai.com/v1')).replace(/\/$/, '');
                       
                       const visionPrompt = `我们在打视频电话，我用镜头照了一张画面给你看。请根据你看到的画面，结合你（${c.name}）的性格吐槽、评论或者互动（50字以内）。台词单独成行，用中文引号包裹，旁白留在引号外。`;
                       
-                      if(isClaude) {
+                      if(isGemini) {
+                          reply = await _geminiVisionFetch(api, sysPrompt(), visionPrompt, b64Data, 200);
+                      } else if(isClaude) {
                           const mediaType = b64Data.match(/data:([^;]+)/)?.[1] || 'image/jpeg';
                           const pureB64 = b64Data.split(',')[1];
                           const r = await fetch(base + '/v1/messages', {
@@ -23533,8 +23743,9 @@ pages.settings=()=>{
     <div style="margin-bottom:6px">
       <div style="font-size:11px;color:var(--ink-l);margin-bottom:3px">服务商</div>
       <select class="inp" id="_mem_provider" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.7);border:1px solid rgba(232,160,180,.15)">
-        <option value="openai" ${memApi.provider!=='claude'?'selected':''}>OpenAI 兼容</option>
+        <option value="openai" ${memApi.provider!=='claude'&&memApi.provider!=='gemini'?'selected':''}>OpenAI 兼容</option>
         <option value="claude" ${memApi.provider==='claude'?'selected':''}>Claude</option>
+        <option value="gemini" ${memApi.provider==='gemini'?'selected':''}>Google Gemini</option>
       </select>
     </div>
     <div style="margin-bottom:6px">
@@ -29769,9 +29980,9 @@ function openChatApiEditor(editId){
   showModal(isEdit?'编辑API':'添加API',(mb,close)=>{
     mb.innerHTML=`
       <div class="card"><div class="card-t">配置名称</div><input class="inp" id="_caname" value="${escHtml(cur.name||'')}" placeholder="例如：主力GPT"></div>
-      <div class="card"><div class="card-t">服务商</div><select class="inp" id="_caprovider"><option value="openai" ${cur.provider==='openai'?'selected':''}>OpenAI兼容</option><option value="claude" ${cur.provider==='claude'?'selected':''}>Claude</option></select></div>
-      <div class="card"><div class="card-t">Base URL</div><input class="inp" id="_cabase" value="${escHtml(cur.baseUrl||'')}" placeholder="https://api.openai.com/v1"></div>
-      <div class="card"><div class="card-t">API Key</div><input class="inp" id="_cakey" value="${escHtml(cur.key||'')}" placeholder="sk-..." type="password"></div>
+      <div class="card"><div class="card-t">服务商</div><select class="inp" id="_caprovider"><option value="openai" ${cur.provider==='openai'||!cur.provider?'selected':''}>OpenAI兼容</option><option value="claude" ${cur.provider==='claude'?'selected':''}>Claude</option><option value="gemini" ${cur.provider==='gemini'?'selected':''}>Google Gemini</option></select></div>
+      <div class="card"><div class="card-t">Base URL</div><input class="inp" id="_cabase" value="${escHtml(cur.baseUrl||'')}" placeholder="${cur.provider==='claude'?'https://api.anthropic.com':cur.provider==='gemini'?'https://generativelanguage.googleapis.com/v1beta':'https://api.openai.com/v1'}"></div>
+      <div class="card"><div class="card-t">API Key</div><input class="inp" id="_cakey" value="${escHtml(cur.key||'')}" placeholder="${cur.provider==='gemini'?'AIza... 或 AQ...':'sk-...'}" type="password"></div>
       <div class="card"><div class="card-t">模型</div>
         <div style="display:flex;gap:8px"><input class="inp" id="_camodel" value="${escHtml(cur.model||'')}" placeholder="gpt-4o-mini" style="flex:1"><div class="btn-sub" id="_cafetch" style="margin:0;min-width:84px">拉取模型</div></div>
         <div id="_camodels" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px"></div>
@@ -29793,6 +30004,7 @@ function openChatApiEditor(editId){
     const providerEl=mb.querySelector('#_caprovider'),baseEl=mb.querySelector('#_cabase'),keyEl=mb.querySelector('#_cakey'),modelEl=mb.querySelector('#_camodel'),listEl=mb.querySelector('#_camodels')
     providerEl.onchange=()=>{
       if(providerEl.value==='claude'){if(!baseEl.value.includes('anthropic'))baseEl.value='https://api.anthropic.com'}
+      else if(providerEl.value==='gemini'){if(!baseEl.value.includes('generativelanguage.googleapis.com'))baseEl.value='https://generativelanguage.googleapis.com/v1beta'}
       else{if(!baseEl.value.includes('/v1'))baseEl.value='https://api.openai.com/v1'}
     }
     mb.querySelector('#_cafetch').onclick=async()=>{
@@ -36344,7 +36556,9 @@ ${m.image ? '[你发了一张图片]' : ''}
                 let reply = '';
                 
                 if(visionImageData && visionImageData.startsWith('data:')) {
-                  if(isClaude) {
+                  if(api.provider==='gemini') {
+                    reply = await _geminiVisionFetch(api, `你是${c.name}。${c.personality||''}。只输出简短评论回复，不要用emoji`, textPrompt, visionImageData, 200);
+                  } else if(isClaude) {
                     const mediaType = visionImageData.match(/data:([^;]+)/)?.[1] || 'image/jpeg';
                     const b64 = visionImageData.split(',')[1];
                     const r = await fetch(base + '/v1/messages', {

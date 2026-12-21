@@ -27,7 +27,16 @@ const source = [
   extractFunction('_reportCache'),
   extractFunction('_apiTemperature'),
   extractFunction('_toClaudeMessages'),
+  extractFunction('_geminiNativeBase'),
+  extractFunction('_geminiModelName'),
+  extractFunction('_geminiFinishReason'),
+  extractFunction('_geminiUsage'),
+  extractFunction('_geminiMimeType'),
+  extractFunction('_geminiInlineData'),
+  extractFunction('_toGeminiContents'),
+  extractFunction('_geminiVisionFetch'),
   extractFunction('callLLM'),
+  html.slice(html.indexOf('async function fetchModels('), html.indexOf('const _avCache=')),
   extractFunction('openChatApiEditor'),
   'window._cacheLog = window._cacheLog || [];',
   'window.cacheStats = function(){' + html.split('window.cacheStats = function(){')[1].split('\n\nasync function callLLM')[0]
@@ -456,4 +465,215 @@ test('cache statistics include Claude cache-read and cache-creation tokens in to
     { hit: 80, total: 200, rate: 40 }
   ]);
   assert.deepEqual(jsonClone(context.window.cacheStats()), { hit: 130, total: 375 });
+});
+
+test('Gemini native requests map system, vision parts, finish reasons and usage', async () => {
+  let request;
+  const messages = [
+    { role: 'user', content: '第一句' },
+    { role: 'assistant', content: '回应' },
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: '看这些图' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,aGVsbG8=' } },
+        { type: 'image_url', image_url: { url: 'https://images.example/cat.webp' } }
+      ]
+    }
+  ];
+  const context = makeContext({
+    fetch: async (url, options) => {
+      request = { url, ...options, body: JSON.parse(options.body) };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({
+          candidates: [{
+            content: { parts: [{ text: '思考', thought: true }, { text: '可见回复' }] },
+            finishReason: 'MAX_TOKENS'
+          }],
+          usageMetadata: {
+            promptTokenCount: 120,
+            candidatesTokenCount: 18,
+            thoughtsTokenCount: 7,
+            cachedContentTokenCount: 40,
+            totalTokenCount: 145
+          }
+        })
+      };
+    }
+  });
+
+  const result = await context.callLLM({
+    api: {
+      provider: 'gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/',
+      key: 'AQ.test-key',
+      model: 'models/gemini-2.5-flash',
+      temperature: 0
+    },
+    system: '系统设定',
+    messages,
+    maxTokens: 64,
+    stream: false
+  });
+
+  assert.equal(request.url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+  assert.equal(request.headers['x-goog-api-key'], 'AQ.test-key');
+  assert.equal(request.headers.Authorization, undefined);
+  assert.deepEqual(jsonClone(request.body.systemInstruction), { parts: [{ text: '系统设定' }] });
+  assert.equal(request.body.generationConfig.temperature, 0);
+  assert.equal(request.body.generationConfig.maxOutputTokens, 64);
+  assert.equal(request.body.stream_options, undefined);
+  assert.deepEqual(jsonClone(request.body.contents), [
+    { role: 'user', parts: [{ text: '第一句' }] },
+    { role: 'model', parts: [{ text: '回应' }] },
+    {
+      role: 'user',
+      parts: [
+        { text: '看这些图' },
+        { inlineData: { mimeType: 'image/png', data: 'aGVsbG8=' } },
+        { fileData: { mimeType: 'image/webp', fileUri: 'https://images.example/cat.webp' } }
+      ]
+    }
+  ]);
+  assert.equal(result.ok, true);
+  assert.equal(result.text, '可见回复');
+  assert.equal(result.inTokens, 120);
+  assert.equal(result.outTokens, 25);
+  const { totals } = context._modelUsageSummary(context.store.get('modelUsageByDay'), 0);
+  assert.equal(totals.input, 120);
+  assert.equal(totals.output, 25);
+  assert.equal(totals.total, 145);
+  assert.equal(totals.cacheHit, 40);
+});
+
+test('Gemini streaming uses SSE, hides thought parts and records final usage once', async () => {
+  const chunks = [];
+  let request;
+  const encoder = new TextEncoder();
+  const events = [
+    { candidates: [{ content: { parts: [{ text: '内心', thought: true }, { text: '你' }] } }] },
+    { candidates: [{ content: { parts: [{ text: '好' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 30, candidatesTokenCount: 2, cachedContentTokenCount: 10, totalTokenCount: 32 } }
+  ];
+  const bytes = encoder.encode(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join(''));
+  let sent = false;
+  const context = makeContext({
+    fetch: async (url, options) => {
+      request = { url, ...options };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'text/event-stream' },
+        body: { getReader: () => ({
+          read: async () => sent
+            ? { done: true }
+            : (sent = true, { done: false, value: bytes }),
+          cancel: async () => {}
+        }) }
+      };
+    }
+  });
+
+  const result = await context.callLLM({
+    api: {
+      provider: 'gemini',
+      baseUrl: 'https://proxy.example/custom',
+      key: 'AIza-test-key',
+      model: 'gemini-2.5-pro'
+    },
+    messages: [{ role: 'user', content: '你好' }],
+    stream: true,
+    onChunk: text => chunks.push(text)
+  });
+
+  assert.equal(request.url, 'https://proxy.example/custom/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse');
+  assert.equal(request.headers['x-goog-api-key'], 'AIza-test-key');
+  assert.equal(result.ok, true);
+  assert.equal(result.text, '你好');
+  assert.deepEqual(chunks, ['你', '你好']);
+  assert.equal(result.inTokens, 30);
+  assert.equal(result.outTokens, 2);
+  const { totals } = context._modelUsageSummary(context.store.get('modelUsageByDay'), 0);
+  assert.equal(totals.requests, 1);
+  assert.equal(totals.cacheHit, 10);
+});
+
+test('Gemini tool calls use the Google OpenAI-compatible endpoint', async () => {
+  let request;
+  const tools = [{
+    type: 'function',
+    function: { name: 'example_tool', description: 'Example', parameters: { type: 'object', properties: {} } }
+  }];
+  const context = makeContext({
+    fetch: async (url, options) => {
+      request = { url, ...options, body: JSON.parse(options.body) };
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        text: async () => JSON.stringify({
+          choices: [{
+            message: {
+              content: '',
+              tool_calls: [{ id: 'call_1', function: { name: 'example_tool', arguments: '{"value":3}' } }]
+            }
+          }],
+          usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 }
+        })
+      };
+    }
+  });
+
+  const result = await context.callLLM({
+    api: {
+      provider: 'gemini',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      key: 'AQ.test-key',
+      model: 'models/gemini-2.5-flash'
+    },
+    system: '调用工具',
+    messages: [{ role: 'user', content: '执行' }],
+    tools,
+    stream: true
+  });
+
+  assert.equal(request.url, 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  assert.equal(request.headers.Authorization, 'Bearer AQ.test-key');
+  assert.equal(request.body.model, 'gemini-2.5-flash');
+  assert.equal(request.body.stream, false);
+  assert.equal(request.body.stream_options, undefined);
+  assert.deepEqual(jsonClone(request.body.messages), [
+    { role: 'system', content: '调用工具' },
+    { role: 'user', content: '执行' }
+  ]);
+  assert.deepEqual(jsonClone(request.body.tools), tools);
+  assert.deepEqual(jsonClone(result.toolCalls), [{ id: 'call_1', name: 'example_tool', args: { value: 3 } }]);
+});
+
+test('Gemini model discovery filters non-generation models and strips models prefix', async () => {
+  let request;
+  const context = makeContext({
+    fetch: async (url, options) => {
+      request = { url, ...options };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          models: [
+            { name: 'models/gemini-2.5-pro', supportedGenerationMethods: ['generateContent'] },
+            { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent', 'countTokens'] },
+            { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] }
+          ]
+        })
+      };
+    }
+  });
+
+  const models = await context.fetchModels({ provider: 'gemini', key: 'AQ.test-key', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/' }, { throwOnError: true });
+  assert.equal(request.url, 'https://generativelanguage.googleapis.com/v1beta/models');
+  assert.equal(request.headers['x-goog-api-key'], 'AQ.test-key');
+  assert.equal(request.headers.Authorization, undefined);
+  assert.deepEqual(jsonClone(models), ['gemini-2.5-flash', 'gemini-2.5-pro']);
 });
