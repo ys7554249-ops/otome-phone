@@ -277,6 +277,32 @@ test('manual extraction uses a surviving legacy turn and saves before optional t
   assert.equal(ctx.getCharMemory(c.id).summary, '我们约好下周去看展。');
 });
 
+test('manual extraction includes leftover chats beyond the last 30 and does not resend them', async () => {
+  const prompts=[];
+  const {ctx,c,messages,notices}=harness({callLLM:async options=>{prompts.push(options.messages[0].content);return {ok:true,text:`摘要${prompts.length}`}}});
+  messages.set(c.id,[
+    {from:'c',text:'最早的书店约定'},
+    ...Array.from({length:34},(_,i)=>({from:'c',text:`后续闲聊${i}`})),
+  ]);
+  assert.equal(await ctx.autoSummarizeMemory(c.id,true),true);
+  assert.equal(prompts.length,1);
+  assert.match(prompts[0],/最早的书店约定/);
+  assert.match(prompts[0],/后续闲聊33/);
+  assert.equal(await ctx.autoSummarizeMemory(c.id,true),true);
+  assert.equal(prompts.length,1);
+  assert.equal(ctx.getCharMemory(c.id).summary,'摘要1');
+  assert.deepEqual(notices,[]);
+});
+
+test('manual extraction keeps unsummarized events past the automatic 60-event cap', async () => {
+  let prompt='';
+  const {ctx,c}=harness({callLLM:async options=>{prompt=options.messages[0].content;return {ok:true,text:'完整时间线'}}});
+  for(let i=0;i<61;i++) ctx.addMemoryEvent(c.id,`事件编号${i}约定`,'chat');
+  assert.equal(await ctx.autoSummarizeMemory(c.id,true),true);
+  assert.match(prompt,/事件编号0约定/);
+  assert.match(prompt,/事件编号60约定/);
+});
+
 test('failed extraction preserves events and exposes the API reason', async () => {
   const { ctx, c, notices } = harness({ callLLM: async () => ({ ok: false, err: '模型不可用' }) });
   ctx.addMemoryEvent(c.id, '约好一起去看展', 'chat');

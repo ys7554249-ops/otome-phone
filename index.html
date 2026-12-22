@@ -3239,6 +3239,7 @@ function getCharMemory(charId){
   const m=globalMemory[mk]
   if(!Array.isArray(m.keyEvents)) m.keyEvents=[]
   if(typeof m.summary!=='string') m.summary=''
+  if(!Array.isArray(m.coveredMessageIds)) m.coveredMessageIds=[]
   if(!m.memoryTable) m.memoryTable={profile:[],relation:[],promise:[],preference:[]}
   ;['profile','relation','promise','preference'].forEach(k=>{ if(!Array.isArray(m.memoryTable[k])) m.memoryTable[k]=[] })
   return m
@@ -3809,6 +3810,19 @@ function getMemoryHistory(charId){
   const records=messages.map(m=>({_memoryId:m._memoryId,from:m.from,mode:m.mode,time:m.time,text:formatMemorySnippet(m.text,Infinity)})).filter(m=>m.text)
   return {total:messages.length,records}
 }
+function _splitMemoryBatches(lines){
+  const batches=[]
+  let batch=''
+  for(const line of lines){
+    for(let offset=0;offset<line.length;){
+      const take=Math.min(12000-batch.length,line.length-offset)
+      batch+=line.slice(offset,offset+take);offset+=take
+      if(batch.length===12000){batches.push(batch);batch=''}
+    }
+  }
+  if(batch) batches.push(batch)
+  return batches
+}
 async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}, onTableUpdate=()=>{}){
   const scope=captureMemoryScope(charId)
   const api=getMemApi()
@@ -3819,18 +3833,8 @@ async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}, on
   const records=count==='all'?history:history.slice(-Math.max(1,Number(count)||1))
   if(!records.length){alert('暂无可总结的文字聊天记录');return false}
   const name=charList.find(c=>c.id===charId)?.name||'角色'
-  const batches=[]
-  let batch=''
-  for(const m of records){
-    const line=`[时间: ${m.time||'未知'} | ${m.mode==='offline'?'线下':'线上'} | ${m.from==='u'?'用户':name}] ${m.text}\n`
-    // Split oversized messages too; never silently truncate old conversations.
-    for(let offset=0;offset<line.length;){
-      const take=Math.min(12000-batch.length,line.length-offset)
-      batch+=line.slice(offset,offset+take);offset+=take
-      if(batch.length===12000){batches.push(batch);batch=''}
-    }
-  }
-  if(batch) batches.push(batch)
+  // Split oversized messages too; never silently truncate old conversations.
+  const batches=_splitMemoryBatches(records.map(m=>`[时间: ${m.time||'未知'} | ${m.mode==='offline'?'线下':'线上'} | ${m.from==='u'?'用户':name}] ${m.text}\n`))
   const revision=mem._deleteRevision, originalSummary=mem.summary
   const isCurrent=()=>scope.valid()&&_memKey(charId)===key&&globalMemory[key]===mem&&mem._deleteRevision===revision&&mem.summary===originalSummary
   let summary=originalSummary||'无'
@@ -3847,7 +3851,16 @@ async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}, on
     }
     mem.summary=summary
     const covered=new Set(records.map(m=>m._memoryId).filter(Boolean))
-    mem.keyEvents.forEach(e=>{if(e.messageIds?.length&&e.messageIds.every(id=>covered.has(id)))e.summarized=true})
+    mem.keyEvents.forEach(e=>{
+      if(e.messageIds?.length&&e.messageIds.every(id=>covered.has(id))){
+        if(e.pending){
+          const text=memoryEventText(charId,e)
+          if(text){e.text=boundedMemoryText(text);e.pending=false}
+        }
+        e.summarized=true
+      }
+    })
+    if(covered.size) mem.coveredMessageIds=[...new Set([...(mem.coveredMessageIds||[]),...covered])]
     mem.lastSummaryTime=mem.lastUpdate=Date.now()
     mem._sumFailAt=0
     saveGlobalMemory()
@@ -3859,7 +3872,7 @@ async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}, on
     return false
   }finally{_memorySummariesInFlight.delete(key)}
 }
-async function autoSummarizeMemory(charId, force = false, onTableUpdate=()=>{}){
+async function autoSummarizeMemory(charId, force = false, onTableUpdate=()=>{}, onProgress=()=>{}){
   const scope=captureMemoryScope(charId)
   const api=getMemApi()
   if(!api||!api.key){
@@ -3876,34 +3889,44 @@ async function autoSummarizeMemory(charId, force = false, onTableUpdate=()=>{}){
   const _realEvents=available.filter(e=>!e.meta)
   if(!force && _realEvents.length<20) return false
   const c = charList.find(x => x.id === charId) || {name: '角色'}
-  const coveredIds=force ? new Set(mem.keyEvents.flatMap(e=>e.messageIds||[])) : null
-  const fallback=force ? getMsgs(charId)
-    .filter(m=>!coveredIds.has(m._memoryId)&&!m.isSystem&&!m.isCard&&!m._isCard&&(m.from==='c'||(m.from==='u'&&m.replied)))
-    .slice(-30).map(m=>({mode:m.mode,time:m.time,text:formatMemorySnippet(m.text,400),source:m.from==='u'?'用户':c.name}))
-    .filter(e=>e.text) : []
-  if(force && !available.length && !fallback.length && !mem.summary){
-    alert('互动记录太少啦，多互动几句再提炼吧')
-    return false
-  }
   // 使用专属的 lastSummaryTime 判断提炼冷却，避免被普通聊天的 lastUpdate 卡死
   if(!force && (Date.now()-(mem.lastSummaryTime||0)<1800000)) return false
   // 兜底：上次总结失败后 5 分钟内不自动重试（避免刷 token），手动触发不受限
   if(!force && (Date.now()-(mem._sumFailAt||0)<300000)) return false
   const originalSummary = mem.summary
-  const oldSummary = originalSummary || '无'
   const revision=mem._deleteRevision
   const snapshot=[]
   let eventChars=0
   for(const e of available){
     const text=memoryEventText(charId,e)
-    if(snapshot.length>=60||(snapshot.length&&eventChars+text.length>12000)) break
+    if(!force && (snapshot.length>=60||(snapshot.length&&eventChars+text.length>12000))) break
     snapshot.push(e)
     eventChars+=text.length
   }
+  const linkedIds=new Set(mem.keyEvents.flatMap(e=>e.messageIds||[]))
+  for(const id of mem.coveredMessageIds||[]) linkedIds.add(id)
+  let assignedIds=false
+  const fallback=force ? getMsgs(charId)
+    .filter(m=>!linkedIds.has(m._memoryId)&&!m.isSystem&&!m.isCard&&!m._isCard&&(m.from==='c'||(m.from==='u'&&m.replied)))
+    .map(m=>{
+      if(!m._memoryId){m._memoryId=uid();assignedIds=true}
+      return {mode:m.mode,time:m.time,text:formatMemorySnippet(m.text,Infinity),source:m.from==='u'?'用户':c.name,_memoryId:m._memoryId}
+    })
+    .filter(e=>e.text) : []
+  if(assignedIds) saveMsgs(charId,getMsgs(charId))
   const isCurrent=()=>scope.valid()&&globalMemory[key]===mem&&mem._deleteRevision===revision
+  if(!snapshot.length && !fallback.length){
+    if(force && mem.summary){
+      updateMemoryTableAfterSummary(charId,mem.summary,mem,api,()=>isCurrent()&&mem.summary===originalSummary,onTableUpdate)
+      return true
+    }
+    if(force) alert('互动记录太少啦，多互动几句再提炼吧')
+    return false
+  }
   const _modeLabel = e => (e.mode === 'offline' ? '线下见面' : e.mode === 'online' ? '线上聊天' : '')
-  const events = [...snapshot,...fallback].map(e => `[时间: ${e.time || '未知时间'} | 场景: ${e.source || '互动'}${_modeLabel(e) ? ` | 方式: ${_modeLabel(e)}` : ''}] ${memoryEventText(charId,e)}`).join('\n') || '无'
-  const prompt = `你是角色「${c.name}」的记忆档案管理员。请将【旧的长期记忆】与【近期新事件】合并提炼，生成一份【带有具体时间线】的完整长期记忆档案。
+  const lineOf = e => `[时间: ${e.time || '未知时间'} | 场景: ${e.source || '互动'}${_modeLabel(e) ? ` | 方式: ${_modeLabel(e)}` : ''}] ${memoryEventText(charId,e)}`
+  const batches=_splitMemoryBatches([...snapshot,...fallback].map(e=>lineOf(e)+'\n'))
+  const buildPrompt=(oldSummary,events)=>`你是角色「${c.name}」的记忆档案管理员。请将【旧的长期记忆】与【近期新事件】合并提炼，生成一份【带有具体时间线】的完整长期记忆档案。
 
 【旧的长期记忆】
 ${oldSummary}
@@ -3933,24 +3956,44 @@ ${events}
 
 四、专属记忆锚点与特殊习惯
 · 发生过的难忘细节、两人的专属秘密或梗`
+  const invalid=text=>!text||/^(?:[（(]?\s*(?:API|未配置API|请求未发出|请求超时)|(?:抱歉[，,。\s]*)?(?:我|对不起)?\s*(?:无法|不能)|sorry\b|i (?:cannot|can't)\b)/i.test(text)
   _memorySummariesInFlight.add(key)
   try{
-    const r=await callLLM({api,system:'你是记忆管理员，保留旧记忆核心，合并新内容，只输出摘要正文',messages:[{role:'user',content:prompt}],maxTokens:4096,timeout:120000})
-    if(!isCurrent()||mem.summary!==originalSummary) return false
-    const res=r?.ok&&typeof r.text==='string' ? r.text.trim() : ''
-    if(!res||/^(?:[（(]?\s*(?:API|未配置API|请求未发出|请求超时)|(?:抱歉[，,。\s]*)?(?:我|对不起)?\s*(?:无法|不能)|sorry\b|i (?:cannot|can't)\b)/i.test(res)){
-      mem._sumFailAt=Date.now()
-      saveGlobalMemory()
-      if(force) alert(r?.err||'提炼未返回有效摘要，原记忆已保留')
-      return false
+    let summary=originalSummary||'无'
+    for(let i=0;i<batches.length;i++){
+      const batch=batches[i]
+      if(!isCurrent()||mem.summary!==originalSummary) return false
+      onProgress(i,batches.length)
+      const r=await callLLM({api,system:'你是记忆管理员，保留旧记忆核心，合并新内容，只输出摘要正文',messages:[{role:'user',content:buildPrompt(summary,batch)}],maxTokens:4096,timeout:120000})
+      if(!isCurrent()||mem.summary!==originalSummary) return false
+      const res=r?.ok&&typeof r.text==='string' ? r.text.trim() : ''
+      if(invalid(res)){
+        const lastErr=r?.err||'提炼未返回有效摘要，原记忆已保留'
+        mem._sumFailAt=Date.now()
+        saveGlobalMemory()
+        if(force) alert(lastErr)
+        return false
+      }
+      summary=res
     }
-    mem.summary=res
-    snapshot.forEach(e=>{e.summarized=true})
+    mem.summary=summary
+    snapshot.forEach(e=>{
+      if(e.pending){
+        const text=memoryEventText(charId,e)
+        if(text){e.text=boundedMemoryText(text);e.pending=false}
+      }
+      e.summarized=true
+    })
+    const leftoverIds=fallback.map(e=>e._memoryId).filter(Boolean)
+    if(leftoverIds.length){
+      mem.coveredMessageIds=[...new Set([...(mem.coveredMessageIds||[]),...leftoverIds])]
+    }
     mem.lastSummaryTime=mem.lastUpdate=Date.now()
     mem._sumFailAt=0
     saveGlobalMemory()
     // The optional table request must not delay or block the summary.
-    updateMemoryTableAfterSummary(charId,events,mem,api,isCurrent,onTableUpdate)
+    onProgress(batches.length,batches.length)
+    updateMemoryTableAfterSummary(charId,batches.length<=1?(batches[0]||'无'):'聊天记录与新事件已合并到上述长期记忆',mem,api,isCurrent,onTableUpdate)
     return true
   }catch(e){
     if(force&&isCurrent()) alert('记忆提炼失败：'+(e.message||e))
@@ -15798,7 +15841,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
               <div style="padding:6px 0;border-bottom:1px solid rgba(232,160,180,.08);font-size:11px;color:var(--ink);line-height:1.7;display:flex;gap:8px">
                 <div style="flex:1">
                   <div style="font-size:9px;color:var(--ink-l);margin-bottom:2px">${escHtml(e.source||'chat')} · ${escHtml(e.time||'')}</div>
-                  ${escHtml(formatMemorySnippet(e.text,240))}
+                  ${escHtml(formatMemorySnippet(memoryEventText(c.id,e)||e.text,240))}
                 </div>
                 <div class="_delevt" data-i="${Math.max(0,mem.keyEvents.length-15)+i}" style="font-size:9px;color:#c47a7a;cursor:pointer;padding:2px 6px;flex-shrink:0;opacity:.6">删</div>
               </div>
@@ -15811,11 +15854,11 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
         </div>
         <div class="card" id="_vectorindex"></div>
         <div class="btn-sub" id="_clearmem" style="margin-top:12px;color:#c47a7a">清除全部记忆</div>
-        <div class="btn-sub" id="_forcesumm" style="margin-top:8px">立即提炼记忆</div>
-        <div style="font-size:10px;color:var(--ink-l);text-align:center;margin-top:12px;line-height:1.8">提炼会读取新关键事件；手动提炼还会参考尚未关联记忆的近期聊天。</div>
+        <div class="btn-main" id="_forcesumm" style="margin-top:8px">立即提炼记忆</div>
+        <div style="font-size:10px;color:var(--ink-l);text-align:center;margin-top:12px;line-height:1.8">把还没写进长期记忆的聊天整理进去。已经提炼过的内容会保留。</div>
         <div class="card" style="margin-top:12px">
-          <div class="card-t">从聊天记录恢复记忆</div>
-          <div style="font-size:12px;line-height:1.8">当前角色、当前开场白共 ${history.total} 条聊天消息，其中 ${history.records.length} 条含可总结文字。</div>
+          <div class="card-t">记忆缺了一大段？</div>
+          <div style="font-size:12px;line-height:1.8">上面只收还没提炼的内容。如果旧聊天也想重新扫一遍，再选范围。当前 ${history.total} 条聊天，${history.records.length} 条可总结。</div>
           <select id="_historyscope" class="inp" style="width:100%;margin-top:10px" aria-label="历史总结范围">
             <option value="all">全部聊天记录（${history.records.length} 条）</option>
             <option value="100">最近 100 条文字消息</option>
@@ -15882,7 +15925,7 @@ mb.querySelector('#_mm_destroy').onclick=()=>{
         btn.textContent='正在提炼中...'
         btn.style.opacity='.5'
         btn.style.pointerEvents='none'
-        const success=await autoSummarizeMemory(c.id,true,()=>{if(mb2.isConnected)renderMemPanel()})
+        const success=await autoSummarizeMemory(c.id,true,()=>{if(mb2.isConnected)renderMemPanel()},(done,total)=>{if(mb2.isConnected) btn.textContent=total>1?`正在提炼 ${Math.min(done+1,total)}/${total} 批...`:'正在提炼中...'})
         if(success){
           alert('长期记忆摘要已保存，档案更新进度请查看角色档案表。')
           renderMemPanel()
@@ -23123,9 +23166,9 @@ ${userHint?'用户要求：'+userHint:'自由发挥'}
 「我的表情」支持分组筛选、批量移动、修改含义及删除。智能分组预览确认后生效。
 
 【记忆系统】
-自动提炼对话为长期记忆摘要 + 关键事件列表
+点「立即提炼记忆」会把还没写进长期记忆的聊天整理进去，已经提炼过的内容会保留。
+如果整段历史都缺，再用「一键总结并恢复记忆」重读所选聊天记录。
 支持向量记忆（配置Embedding API后语义级检索）
-可手动「立即提炼记忆」
 
 【模型切换悬浮球】
 右下角有个小悬浮球，点击可切换API和拉取模型列表，所有页面都能用
