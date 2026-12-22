@@ -227,17 +227,36 @@ test('history recovery includes earliest legacy messages and splits long message
   assert.deepEqual(progress.at(-1), [3, 3, 42]);
 });
 
-test('history recovery keeps original memory if a later batch fails and allows retry', async () => {
+test('history recovery keeps completed batches if a later batch fails and allows retry', async () => {
   let calls = 0;
-  const { ctx, c, messages } = harness({ callLLM: async () => ++calls === 2
+  const { ctx, c, messages, notices } = harness({ callLLM: async () => ++calls === 2
     ? { ok: false, err: '请求失败' } : { ok: true, text: '恢复结果' } });
   const mem = ctx.getCharMemory(c.id);
   mem.summary = '原记忆';
   messages.set(c.id, [{ from: 'c', text: '长'.repeat(13000) }]);
   assert.equal(await ctx.summarizeMemoryHistory(c.id), false);
-  assert.equal(mem.summary, '原记忆');
+  assert.equal(mem.summary, '恢复结果');
+  assert.match(notices[0], /前 1 批已写入/);
   assert.equal(await ctx.summarizeMemoryHistory(c.id), true);
   assert.equal(mem.summary, '恢复结果');
+});
+
+test('history recovery splits a group-restricted 403 batch instead of discarding it', async () => {
+  const prompts=[];
+  const {ctx,c,messages,notices}=harness({callLLM:async options=>{
+    const content=options.messages[0].content;
+    prompts.push(content);
+    const chunk=content.split('【历史聊天')[1]||'';
+    if(chunk.includes('超长历史约定') && chunk.length>8000)
+      return {ok:false,err:'（API失败 403：没有权限或被拦截。\n服务商返回：请求内容触发该分组的限制，请检查本次输入的提示词。）'};
+    return {ok:true,text:`合并记忆${prompts.length}`};
+  }});
+  messages.set(c.id,[{from:'c',text:'超长历史约定'+'长'.repeat(12000),_memoryId:'hist-1'}]);
+  assert.equal(await ctx.summarizeMemoryHistory(c.id),true);
+  assert.deepEqual(notices,[]);
+  assert.ok(prompts.length>=2);
+  assert.match(ctx.getCharMemory(c.id).summary,/合并记忆/);
+  assert.equal(ctx.getCharMemory(c.id).coveredMessageIds.length,1);
 });
 
 test('history recovery respects selected count and does not overwrite concurrent manual edits', async () => {
@@ -309,6 +328,58 @@ test('failed extraction preserves events and exposes the API reason', async () =
   assert.equal(await ctx.autoSummarizeMemory(c.id, true), false);
   assert.equal(ctx.getCharMemory(c.id).keyEvents.length, 1);
   assert.deepEqual(notices, ['模型不可用']);
+});
+
+test('later extraction batch failure keeps earlier summaries and retries leftover only', async () => {
+  let calls=0;
+  const prompts=[];
+  const {ctx,c,messages,notices}=harness({callLLM:async options=>{
+    prompts.push(options.messages[0].content);
+    return ++calls===3 ? {ok:false,err:'（API失败 403：没有权限或被拦截）'} : {ok:true,text:`摘要${calls}`};
+  }});
+  const body=tag=>{
+    const prefix='[时间: 未知时间 | 场景: Lin] ';
+    return tag+'x'.repeat(12000-prefix.length-1-tag.length);
+  };
+  messages.set(c.id,[
+    {from:'c',text:body('第一批约定')},
+    {from:'c',text:body('第二批约定')},
+    {from:'c',text:body('第三批约定')},
+  ]);
+  assert.equal(await ctx.autoSummarizeMemory(c.id,true),false);
+  assert.equal(ctx.getCharMemory(c.id).summary,'摘要2');
+  assert.match(notices[0],/前 2 批已写入/);
+  assert.equal(await ctx.autoSummarizeMemory(c.id,true),true);
+  assert.equal(prompts.length,4);
+  assert.doesNotMatch(prompts[3],/第一批约定|第二批约定/);
+  assert.match(prompts[3],/第三批约定/);
+  assert.equal(ctx.getCharMemory(c.id).summary,'摘要4');
+});
+
+test('group-restricted 403 splits the rejected batch and keeps earlier summaries', async () => {
+  const prompts=[];
+  const {ctx,c,messages,notices}=harness({callLLM:async options=>{
+    const content=options.messages[0].content;
+    prompts.push(content);
+    const events=content.split('【近期新发生的事件记录】')[1]||'';
+    if(events.includes('第三批约定') && events.length>8000)
+      return {ok:false,err:'（API失败 403：没有权限或被拦截。\n服务商返回：请求内容触发该分组的限制，请检查本次输入的提示词。）'};
+    return {ok:true,text:`摘要${prompts.length}`};
+  }});
+  const body=tag=>{
+    const prefix='[时间: 未知时间 | 场景: Lin] ';
+    return tag+'x'.repeat(12000-prefix.length-1-tag.length);
+  };
+  messages.set(c.id,[
+    {from:'c',text:body('第一批约定')},
+    {from:'c',text:body('第二批约定')},
+    {from:'c',text:body('第三批约定')},
+  ]);
+  assert.equal(await ctx.autoSummarizeMemory(c.id,true),true);
+  assert.deepEqual(notices,[]);
+  assert.ok(prompts.length>=4);
+  assert.match(ctx.getCharMemory(c.id).summary,/摘要/);
+  assert.equal(ctx.getCharMemory(c.id).coveredMessageIds.length,3);
 });
 
 test('a stale extraction cannot reintroduce a deleted conversation', async () => {
