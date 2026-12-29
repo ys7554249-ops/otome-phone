@@ -12442,6 +12442,233 @@ if(!window._cardHeightListenerBound){
   })
 }
 
+// Shared outgoing parser for normal replies and regeneration. Regeneration only
+// rebuilds the replacement messages and must not replay wallet or avatar effects.
+function parseAssistantChatOutput({c,targetCharId,reply,thoughts,timeStr,previousMessages=[],applySideEffects=false}){
+  const isOffline=c.offlineMode||false
+  reply=(reply||'')
+    .replace(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/gi,'')
+    .replace(/<Analysis>\s*[-\s\w:,.;]*<\/Analysis>/gi,'')
+    .replace(/<JSONPatch>[\s\S]*?<\/JSONPatch>/gi,'')
+    .replace(/<UpdateVariable>[\s\S]*$/gi,'')
+    .replace(/<JSONPatch>[\s\S]*$/gi,'')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'')
+    .replace(/<\/?(?:html|body|head|meta|link)\b[^>]*>/gi,'')
+    .replace(/[\s。.!！?？]*\b(html|HTML)\s*$/,'')
+    .trim() || '...'
+  const _isHtmlCard2 = /^\s*(?:```html\s*)?(?:<style\b|<div\b|<!DOCTYPE\b|<html\b)/i.test(reply)
+  const _hasTavernTags = /<(?:status|ztl|plot|StatusBar|novel_status)\b[\s\S]*?<\/(?:status|ztl|plot|StatusBar|novel_status)>/i.test(reply) ||
+    /<EVE_DATA>/i.test(reply) || /<-\s*[^>]+->/i.test(reply)
+  const _hasChatCard = /(?:MiPhone_start|MiPhone_end|msg_start|msg_end|\[和[^\]\[\r\n]{1,80}的(?:聊天|私聊)\]|<帖子内容[\|｜>])/i.test(reply)
+  const _hasCustomTags = ((reply.match(/<\/[\w\u4e00-\u9fa5][\w\u4e00-\u9fa5]{1,25}>/g)||[]).length >= 2)
+  let lines
+  if(isOffline || _isHtmlCard2 || _hasTavernTags || _hasChatCard || _hasCustomTags){
+    lines=[reply.trim()||'...']
+  }else{
+    lines=reply.split('\n').map(l=>l.trim()).filter(l=>l!=='')
+    if(!lines.length) lines.push('...')
+  }
+  const processedLines=[]
+  let _diMade=false
+  lines.forEach((line, idx)=>{
+    if(!line) return
+    if(!c.offlineMode){
+      line=line.replace(/^\[图片\s*[:：]\s*([^\]]*)\]\s*$/, '[图片] $1')
+      if(line.startsWith('[图片]')&&!store.get('autoImageEnabled',false))return
+    }
+    if (typeof line === 'string' && (line.includes('[换头像]') || line.includes('[更换头像]'))) {
+      if (c.avatarPool && c.avatarPool.length > 0) {
+        const pool = c.avatarPool.filter(u => u !== c.avatar)
+        const nextAv = (pool.length > 0) ? pool[Math.floor(Math.random() * pool.length)] : c.avatarPool[0]
+        if (nextAv && applySideEffects) {
+          c.avatar = nextAv
+          saveCharList()
+          setTimeout(() => { if (typeof render === 'function') render('chat') }, 100)
+        }
+      }
+      line = line.replace(/\[换头像\]/g, '').replace(/\[更换头像\]/g, '').trim()
+      if (!line) return
+    }
+    const rpMatch=line.match(/\[发红包[:：](\d+\.?\d*)[:：]?(.*?)\]/s)
+    if(!rpMatch){
+      const embeddedRp=line.match(/(.+?)\[发红包[:：](\d+\.?\d*)[:：]?(.*?)\](.*)/s)
+      if(embeddedRp){
+        const before=embeddedRp[1].trim(),amt=Number(embeddedRp[2])||0,wish=embeddedRp[3]||'给你的',after=embeddedRp[4].trim()
+        if(before)processedLines.push({text:before,from:'c'})
+        if(amt>0){if(applySideEffects)walletReceive(amt,`${c.name}的红包`);processedLines.push({text:`[红包] ${amt}元 — ${wish}`,from:'c',_claimed:true})}
+        if(after)processedLines.push({text:after,from:'c'})
+        return
+      }
+    }
+    if(rpMatch){
+      const amt=Number(rpMatch[1])||0;const wish=rpMatch[2]||'给你的'
+      if(amt>0){if(applySideEffects)walletReceive(amt,`${c.name}的红包`);processedLines.push({text:`[红包] ${amt}元 — ${wish}`,from:'c',_claimed:true})}
+      const rest=line.replace(rpMatch[0],'').trim()
+      if(rest)processedLines.push({text:rest,from:'c'})
+      return
+    }
+    const tfMatch=line.match(/\[发转账[:：](\d+\.?\d*)[:：]?(.*?)\]/)
+    if(tfMatch){
+      const amt=Number(tfMatch[1])||0;const note=tfMatch[2]||'转给你的'
+      if(amt>0){processedLines.push({text:`[转账] ${amt}元 — ${note}`,from:'c'})}
+      const rest=line.replace(tfMatch[0],'').trim()
+      if(rest)processedLines.push({text:rest,from:'c'})
+      return
+    }
+    if(/^\[收转账\]$/.test(line.trim())){
+      const uTf = previousMessages.slice().reverse().find(m => m.from==='u' && m.text && m.text.startsWith('[转账]') && !m._claimed && !m._returned)
+      if(uTf){
+        const amtM = uTf.text.match(/\[转账\]\s*([\d.]+)/)
+        const amtV = amtM ? amtM[1] : ''
+        uTf._claimed = true
+        processedLines.push({text:`[转账] ${amtV}元 — 已收款`, from:'c', _claimed:true, _isReceiptCard:true})
+      }
+      return
+    }
+    if(/^\[退转账\]$/.test(line.trim())){
+      const uTf = previousMessages.slice().reverse().find(m => m.from==='u' && m.text && m.text.startsWith('[转账]') && !m._claimed && !m._returned)
+      if(uTf){
+        const amtM = uTf.text.match(/\[转账\]\s*([\d.]+)/)
+        const amtV = amtM ? amtM[1] : ''
+        uTf._returned = true
+        processedLines.push({text:`[转账] ${amtV}元 — 已退还`, from:'c', _returned:true, _isReceiptCard:true})
+        if(amtV && applySideEffects) walletReceive(Number(amtV), `${c.name}退还的转账`)
+      }
+      return
+    }
+    const gfMatch=line.match(/\[送礼物[:：](.*?)\]/)
+    if(gfMatch){
+      const gname=gfMatch[1]||'一份礼物'
+      processedLines.push({text:`[礼物] ${gname} — 送给你的`,from:'c'})
+      const rest=line.replace(gfMatch[0],'').trim()
+      if(rest)processedLines.push({text:rest,from:'c'})
+      return
+    }
+    const _diMatch=line.match(/\[约会邀请\s*[|｜]\s*([^\]]*)\]/)
+    if(_diMatch){
+      const _diRest=line.replace(_diMatch[0],'').trim()
+      if(!_diMade && !c.offlineMode && !_pendingDateInvite(targetCharId)){
+        const _diF=_diMatch[1].split(/[|｜]/).map(x=>x.trim())
+        const _diDate=_resolveInviteDate(_diF[0])
+        if(_diDate){
+          processedLines.push({text:`[约会邀请] ${_diF[3]||'约会邀请'}`,from:'c',dateInvite:{
+            dateRaw:_diF[0]||'',date:_diDate,time:_diF[1]||'',place:_diF[2]||'',
+            title:_diF[3]||'一起出去走走',desc:_diF[4]||'',
+            status:'pending',createdAt:now().getTime()
+          }})
+          _diMade=true
+          if(_diRest)processedLines.push({text:_diRest,from:'c'})
+          return
+        }
+      }
+      if(_diRest)processedLines.push({text:_diRest,from:'c'})
+      return
+    }
+    const djMatch=line.match(/\[点歌[:：](.*?)\]/)
+    if(djMatch){
+      const djInfo=djMatch[1].trim()
+      const djParts=djInfo.split(/[-—~～]/).map(s=>s.trim())
+      const djTitle=djParts[0]||'未知歌曲'
+      const djArtist=djParts[1]||''
+      processedLines.push({text:`[音乐] ${djTitle}${djArtist?' - '+djArtist:''}`,from:'c',_needMusicSearch:djInfo})
+      const rest=line.replace(djMatch[0],'').trim()
+      if(rest)processedLines.push({text:rest,from:'c'})
+      return
+    }
+    const plMatch=line.match(/\{播放列表\|([^|]+)\|([^}]+)\}/)
+    if(plMatch){
+      const plTitle=plMatch[1].trim()||'未知歌曲'
+      const plUrl=plMatch[2].trim()
+      processedLines.push({text:`[音乐] ${plTitle}`,from:'c',musicCard:{title:plTitle,artist:'',cover:'',url:plUrl}})
+      const rest=line.replace(plMatch[0],'').trim()
+      if(rest)processedLines.push({text:rest,from:'c'})
+      return
+    }
+    const fwMatch=line.match(/\[forward[:：]([^:：]+?)[:：]([\s\S]+?)\]/)
+    if(fwMatch){
+      const fwTitle=fwMatch[1].trim()
+      const fwBody=fwMatch[2].split('|').map(seg=>{
+        const sp=seg.indexOf('>')
+        if(sp<0)return null
+        return {n:seg.slice(0,sp).trim(),t:seg.slice(sp+1).trim()}
+      }).filter(Boolean)
+      if(fwBody.length){
+        const fwText='[转发] '+fwTitle+'|||'+fwBody.map(m=>m.n+'::'+m.t).join('|||')
+        processedLines.push({text:fwText,from:'c'})
+        const rest=line.replace(fwMatch[0],'').trim()
+        if(rest)processedLines.push({text:rest,from:'c'})
+        return
+      }
+    }
+    if(line.includes('[撤回]')){
+      const recallText=line.replace(/\s*\[撤回\]\s*/g,'').trim()
+      if(recallText)processedLines.push({text:recallText,from:'c',_recallAfter:true})
+      return
+    }
+    const voiceMatch = line.match(/[\[(（【][^\])）】]*语音[^\])）】]*[\])）】][:：]?\s*["「『“]?([^"」』”]+)["」』”]?/)
+    if(line.includes('[语音回复]') || voiceMatch){
+      let voiceText = '', voiceSource = ''
+      if(line.includes('[语音回复]')){
+        voiceText = line.replace(/.*\[语音回复\]/,'').trim()
+      } else if (voiceMatch) {
+        voiceText = voiceMatch[1].trim()
+      }
+      if(!voiceText && idx + 1 < lines.length) {
+        voiceSource = lines[idx + 1]
+        voiceText = voiceSource.replace(/^[ "「『“]+|[ "」』”]+$/g, '').trim()
+        lines[idx + 1] = ''
+      }
+      if(voiceText && c.offlineMode){
+        const source=voiceSource||line.replace(/[\[(（【][^\])）】]*语音[^\])）】]*[\])）】][:：]?\s*/,'').trim()
+        voiceText=chatTtsText({text:/[“"「『：:]|心想|心里|内心|暗想/.test(source)?source:'[语音] '+voiceText},c,true)
+      }
+      if(voiceText) {
+        processedLines.push({text:`[语音] ${voiceText}`, from:'c', doTts:true})
+        return
+      }
+    }
+    const complex=isOffline||_isHtmlCard2||_hasChatCard||_hasTavernTags||_hasCustomTags
+    const parts=complex ? [line] : StickerLibrary.replyParts(stickers,line)
+    for(const text of parts)processedLines.push({text,from:'c'})
+  })
+  const voiceLines=processedLines.filter(item=>item.doTts)
+  if(!voiceLines.length&&!c.offlineMode&&ttsApi.autoVoice===true&&store.get('autoVoiceEnabled',true)===true){
+    const candidates=processedLines.filter(item=>item.from==='c'&&!item.text.startsWith('[')&&!/^[（(][^:：()]+[:：](?:https?:\/\/|data:|blob:)/i.test(item.text)&&!item._recallAfter&&!item.musicCard&&!item.dateInvite)
+    if(candidates.length&&Math.random()<1-0.8**candidates.length){
+      const lastText=candidates[candidates.length-1]
+      lastText.doTts=true;voiceLines.push(lastText)
+    }
+  }
+  if(voiceLines.length){
+    const voiceText=voiceLines.map(item=>item.text.replace(/^\[语音\]\s*/, '').trim()).filter(Boolean).join('\n')
+    const otherLines=processedLines.filter(item=>!item.doTts)
+    processedLines.splice(0,processedLines.length,...otherLines)
+    if(voiceText)processedLines.push({text:'[语音] '+voiceText,from:'c',doTts:true})
+  }
+  return {cleanedReply:reply,processedLines}
+}
+function assistantMessageFromOutput(item,{c,timeStr,thoughts,isLast,replyTurnId,replyAdvance,isFailed=false}){
+  const message={
+    from:'c',
+    text:item.text,
+    time:timeStr,
+    ts:Date.now(),
+    isFailed,
+    thoughts:isLast?thoughts:'',
+    replyTurnId,
+    replyAdvance,
+    mode:c.offlineMode?'offline':'online'
+  }
+  if(item._claimed) message._claimed=true
+  if(item._returned) message._returned=true
+  if(item._isReceiptCard) message._isReceiptCard=true
+  if(item._recallAfter) message._recallAfter=true
+  if(item._needMusicSearch) message._needMusicSearch=item._needMusicSearch
+  if(item.musicCard) message.musicCard=item.musicCard
+  if(item.dateInvite) message.dateInvite=item.dateInvite
+  return message
+}
+
 pages.chat=()=>{
   const n=isN(),c=C()
 if(!c.styleBookIds) c.styleBookIds=[]
@@ -16692,22 +16919,18 @@ if(_selectMode){
       typing.remove();
       removeChatMessages(c,arr,arr.slice(roundStart,roundEnd+1).filter(m=>!m.isSystem));
       request.scope=captureMemoryScope(targetCharId);
-      const newArr=getMsgs(targetCharId);
-      const replacements=[],replyTurnId=uid();
-      const timeStr=ftime(now());
-      // 互动卡片检测：如果整段回复是 HTML（<style>/<div> 开头），当作单条消息，不按换行拆
-      const _isHtmlCard = /(?:<style[\s>]|<div\s+(?:style|class)\s*=|<!DOCTYPE|<html[\s>])/i.test(reply||'');
-      const _hasChatCard = /(?:MiPhone_start|MiPhone_end|msg_start|msg_end|\[和[^\]\[\r\n]{1,80}的(?:聊天|私聊)\]|<帖子内容[\|｜>])/i.test(reply||'');
-      const _hasCustomTags = ((reply||'').match(/<\/[\w\u4e00-\u9fa5][\w\u4e00-\u9fa5]{1,25}>/g)||[]).length >= 2;
-      const complex=c.offlineMode||_isHtmlCard||_hasChatCard||_hasCustomTags||/<(?:status|ztl|plot|StatusBar|novel_status)\b/i.test(reply);
-      const lines=complex?[reply]:reply.split('\n').flatMap(line=>StickerLibrary.replyParts(stickers,line));
-      if(!lines.length)lines.push('...');
-  lines.forEach((line,index)=>{
-  const isLast=index===lines.length-1;
-  replacements.push({from:'c',text:line,time:timeStr,thoughts:isLast?thoughts:'',mode:c.offlineMode?'offline':'online',replyTurnId,replyAdvance:advance});
-  if(isLast)recordChatState(c,replacements.at(-1),aiRes.state);
-  // 不要动态追加，等 render('chat') 统一渲染
-});
+  const newArr=getMsgs(targetCharId);
+  const replacements=[],replyTurnId=uid();
+  const timeStr=ftime(now());
+  const _output=parseAssistantChatOutput({c,targetCharId,reply,thoughts,timeStr,previousMessages:newArr.slice(0,roundStart),applySideEffects:false});
+  reply=_output.cleanedReply;
+  const processedLines=_output.processedLines;
+  processedLines.forEach((item,index)=>{
+    const isLast=index===processedLines.length-1;
+    const _msgObj=assistantMessageFromOutput(item,{c,timeStr,thoughts,isLast,replyTurnId,replyAdvance:advance});
+    replacements.push(_msgObj);
+    if(isLast)recordChatState(c,replacements.at(-1),aiRes.state);
+  });
 
       
       rememberChatTurn(c,turnUsers,replacements,aiRes.memoryFacts);
@@ -17022,281 +17245,18 @@ if(typing.parentElement) typing.remove()
     _finishPendingUserMessages(newArr,pendingTokens,true)
     const timeStr=ftime(now()),replyTurnId=uid()
     const isOffline=c.offlineMode||false
-    let lines
-       // 先清理内部指令，但绝不能清理正式 <status> 状态栏
-    reply=(reply||'')
-      .replace(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/gi,'')
-      .replace(/<Analysis>\s*[-\s\w:,.;]*<\/Analysis>/gi,'')
-      .replace(/<JSONPatch>[\s\S]*?<\/JSONPatch>/gi,'')
-      .replace(/<UpdateVariable>[\s\S]*$/gi,'')
-      .replace(/<JSONPatch>[\s\S]*$/gi,'')
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'')
-      .replace(/<\/?(?:html|body|head|meta|link)\b[^>]*>/gi,'')
-      .replace(/[\s。.!！?？]*\b(html|HTML)\s*$/,'')
-      .trim() || '...';
-
-    // 互动卡片检测：只有整条回复从 HTML 开始才算独立 HTML 卡片
-    const _isHtmlCard2 =
-      /^\s*(?:```html\s*)?(?:<style\b|<div\b|<!DOCTYPE\b|<html\b)/i.test(reply||'');
-
-    // 正式酒馆状态栏必须整段保留，交给 render('chat') 提取
-    const _hasTavernTags =
-      /<(?:status|ztl|plot|StatusBar|novel_status)\b[\s\S]*?<\/(?:status|ztl|plot|StatusBar|novel_status)>/i.test(reply||'') ||
-      /<EVE_DATA>/i.test(reply||'') ||
-      /<-\s*[^>]+->/i.test(reply||'');
-
-    const _hasChatCard =
-      /(?:MiPhone_start|MiPhone_end|msg_start|msg_end|\[和[^\]\[\r\n]{1,80}的(?:聊天|私聊)\]|<帖子内容[\|｜>])/i.test(reply||'');
-
-    const _hasCustomTags =
-      ((reply||'').match(/<\/[\w\u4e00-\u9fa5][\w\u4e00-\u9fa5]{1,25}>/g)||[]).length >= 2;
-
-    if(isOffline || _isHtmlCard2 || _hasTavernTags || _hasChatCard || _hasCustomTags){
-      // 线下模式、状态栏、互动卡片全部保持完整原文
-      lines=[reply.trim()||'...'];
-    }else{
-      // 线上模式：按换行切分气泡
-      lines=reply.split('\n').map(l=>l.trim()).filter(l=>l!=='');
-      if(!lines.length) lines.push('...');
-    }
-
- // 解析AI主动行为
-    const processedLines=[]
-    let _diMade=false
-    lines.forEach((line, idx)=>{
-      if(!line) return;
-      if(!c.offlineMode){
-        line=line.replace(/^\[图片\s*[:：]\s*([^\]]*)\]\s*$/, '[图片] $1')
-        if(line.startsWith('[图片]')&&!store.get('autoImageEnabled',false))return
-      }
-      // 🌟 AI 主动换头像指令：[换头像]
-      if (typeof line === 'string' && (line.includes('[换头像]') || line.includes('[更换头像]'))) {
-        if (c.avatarPool && c.avatarPool.length > 0) {
-          const pool = c.avatarPool.filter(u => u !== c.avatar);
-          const nextAv = (pool.length > 0) ? pool[Math.floor(Math.random() * pool.length)] : c.avatarPool[0];
-          if (nextAv) {
-            c.avatar = nextAv;
-            saveCharList();
-            setTimeout(() => { if (typeof render === 'function') render('chat'); }, 100);
-          }
-        }
-        line = line.replace(/\[换头像\]/g, '').replace(/\[更换头像\]/g, '').trim();
-        if (!line) return;
-      }
-
-      
-      const rpMatch=line.match(/\[发红包[:：](\d+\.?\d*)[:：]?(.*?)\]/s);
-      if(!rpMatch){
-        // 也检查整段文本中嵌入的发红包指令
-        const embeddedRp=line.match(/(.+?)\[发红包[:：](\d+\.?\d*)[:：]?(.*?)\](.*)/s);
-        if(embeddedRp){
-          const before=embeddedRp[1].trim(),amt=Number(embeddedRp[2])||0,wish=embeddedRp[3]||'给你的',after=embeddedRp[4].trim()
-          if(before)processedLines.push({text:before,from:'c'})
-          if(amt>0){walletReceive(amt,`${c.name}的红包`);processedLines.push({text:`[红包] ${amt}元 — ${wish}`,from:'c',_claimed:true})}
-          if(after)processedLines.push({text:after,from:'c'})
-          return
-        }
-      }
-      if(rpMatch){
-        const amt=Number(rpMatch[1])||0;const wish=rpMatch[2]||'给你的';
-        if(amt>0){walletReceive(amt,`${c.name}的红包`);processedLines.push({text:`[红包] ${amt}元 — ${wish}`,from:'c',_claimed:true});}
-        const rest=line.replace(rpMatch[0],'').trim();
-        if(rest)processedLines.push({text:rest,from:'c'});
-        return;
-      }
-      
-      const tfMatch=line.match(/\[发转账[:：](\d+\.?\d*)[:：]?(.*?)\]/);
-      if(tfMatch){
-        const amt=Number(tfMatch[1])||0;const note=tfMatch[2]||'转给你的';
-        if(amt>0){processedLines.push({text:`[转账] ${amt}元 — ${note}`,from:'c'});}
-        const rest=line.replace(tfMatch[0],'').trim();
-        if(rest)processedLines.push({text:rest,from:'c'});
-        return;
-      }
-      // AI 决定收下用户的转账
-      if(/^\[收转账\]$/.test(line.trim())){
-        const uTf = msgs.slice().reverse().find(m => m.from==='u' && m.text && m.text.startsWith('[转账]') && !m._claimed && !m._returned);
-        if(uTf){
-          const amtM = uTf.text.match(/\[转账\]\s*([\d.]+)/);
-          const amtV = amtM ? amtM[1] : '';
-          uTf._claimed = true;
-          processedLines.push({text:`[转账] ${amtV}元 — 已收款`, from:'c', _claimed:true, _isReceiptCard:true});
-        }
-        return;
-      }
-      // AI 决定退还用户的转账
-      if(/^\[退转账\]$/.test(line.trim())){
-        const uTf = msgs.slice().reverse().find(m => m.from==='u' && m.text && m.text.startsWith('[转账]') && !m._claimed && !m._returned);
-        if(uTf){
-          const amtM = uTf.text.match(/\[转账\]\s*([\d.]+)/);
-          const amtV = amtM ? amtM[1] : '';
-          uTf._returned = true;
-          processedLines.push({text:`[转账] ${amtV}元 — 已退还`, from:'c', _returned:true, _isReceiptCard:true});
-          if(amtV) walletReceive(Number(amtV), `${c.name}退还的转账`);
-        }
-        return;
-      }
-
-      
-      const gfMatch=line.match(/\[送礼物[:：](.*?)\]/);
-      if(gfMatch){
-        const gname=gfMatch[1]||'一份礼物';
-        processedLines.push({text:`[礼物] ${gname} — 送给你的`,from:'c'});
-        const rest=line.replace(gfMatch[0],'').trim();
-        if(rest)processedLines.push({text:rest,from:'c'});
-        return;
-      }
-
-      // === 角色主动约会邀请（线上） ===
-      const _diMatch=line.match(/\[约会邀请\s*[|｜]\s*([^\]]*)\]/)
-      if(_diMatch){
-        const _diRest=line.replace(_diMatch[0],'').trim()
-        if(!_diMade && !c.offlineMode && !_pendingDateInvite(targetCharId)){
-          const _diF=_diMatch[1].split(/[|｜]/).map(x=>x.trim())
-          const _diDate=_resolveInviteDate(_diF[0])
-          if(_diDate){
-            processedLines.push({text:`[约会邀请] ${_diF[3]||'约会邀请'}`,from:'c',dateInvite:{
-              dateRaw:_diF[0]||'',date:_diDate,time:_diF[1]||'',place:_diF[2]||'',
-              title:_diF[3]||'一起出去走走',desc:_diF[4]||'',
-              status:'pending',createdAt:now().getTime()
-            }})
-            _diMade=true
-            if(_diRest)processedLines.push({text:_diRest,from:'c'})
-            return
-          }
-        }
-        if(_diRest)processedLines.push({text:_diRest,from:'c'})
-        return
-      }
-
-      // === 角色点歌解析 ===
-      const djMatch=line.match(/\[点歌[:：](.*?)\]/)
-      if(djMatch){
-        const djInfo=djMatch[1].trim()
-        const djParts=djInfo.split(/[-—~～]/).map(s=>s.trim())
-        const djTitle=djParts[0]||'未知歌曲'
-        const djArtist=djParts[1]||''
-        processedLines.push({text:`[音乐] ${djTitle}${djArtist?' - '+djArtist:''}`,from:'c',_needMusicSearch:djInfo})
-        const rest=line.replace(djMatch[0],'').trim()
-        if(rest)processedLines.push({text:rest,from:'c'})
-        return
-      }
-
-      // === {播放列表|歌名|URL} 格式解析 ===
-      const plMatch=line.match(/\{播放列表\|([^|]+)\|([^}]+)\}/)
-      if(plMatch){
-        const plTitle=plMatch[1].trim()||'未知歌曲'
-        const plUrl=plMatch[2].trim()
-        processedLines.push({text:`[音乐] ${plTitle}`,from:'c',musicCard:{title:plTitle,artist:'',cover:'',url:plUrl}})
-        const rest=line.replace(plMatch[0],'').trim()
-        if(rest)processedLines.push({text:rest,from:'c'})
-        return
-      }
-
-      // === 转发聊天记录解析 ===
-      const fwMatch=line.match(/\[forward[:：]([^:：]+?)[:：]([\s\S]+?)\]/)
-      if(fwMatch){
-        const fwTitle=fwMatch[1].trim()
-        const fwBody=fwMatch[2].split('|').map(seg=>{
-          const sp=seg.indexOf('>')
-          if(sp<0)return null
-          return {n:seg.slice(0,sp).trim(),t:seg.slice(sp+1).trim()}
-        }).filter(Boolean)
-        if(fwBody.length){
-          const fwText='[转发] '+fwTitle+'|||'+fwBody.map(m=>m.n+'::'+m.t).join('|||')
-          processedLines.push({text:fwText,from:'c'})
-          const rest=line.replace(fwMatch[0],'').trim()
-          if(rest)processedLines.push({text:rest,from:'c'})
-          return
-        }
-      }
-
-      // === 撤回消息检测 ===
-      if(line.includes('[撤回]')){
-        const recallText=line.replace(/\s*\[撤回\]\s*/g,'').trim()
-        if(recallText){
-          processedLines.push({text:recallText,from:'c',_recallAfter:true})
-        }
-        return
-      }
-
-      // 终极无赖拦截法：只要这行字里有"[语音回复]"或者"（语音"，直接强行扣押并提取台词
-
-      const voiceMatch = line.match(/[\[(（【][^\])）】]*语音[^\])）】]*[\])）】][:：]?\s*["「『“]?([^"」』”]+)["」』”]?/);
-      if(line.includes('[语音回复]') || voiceMatch){
-        let voiceText = '', voiceSource = '';
-        if(line.includes('[语音回复]')){
-          voiceText = line.replace(/.*\[语音回复\]/,'').trim();
-        } else if (voiceMatch) {
-          voiceText = voiceMatch[1].trim();
-        }
-        
-        // 如果AI把台词挤到了下一行，强行合并
-        if(!voiceText && idx + 1 < lines.length) {
-            voiceSource = lines[idx + 1];
-            voiceText = voiceSource.replace(/^[ "「『“]+|[ "」』”]+$/g, '').trim();
-            lines[idx + 1] = ''; // 掏空下一行
-        }
-        
-        if(voiceText && c.offlineMode){
-          // 带语音标记的小说仍先抽对白，避免先截断引号或把旁白包装成已提取语音。
-          const source=voiceSource||line.replace(/[\[(（【][^\])）】]*语音[^\])）】]*[\])）】][:：]?\s*/,'').trim()
-          voiceText=chatTtsText({text:/[“"「『：:]|心想|心里|内心|暗想/.test(source)?source:'[语音] '+voiceText},c,true)
-        }
-        if(voiceText) {
-          processedLines.push({text:`[语音] ${voiceText}`, from:'c', doTts:true});
-          return;
-        }
-           }
-      // === [sticker:含义] → (含义:URL) 自动匹配，文字和表情包拆成两个气泡 ===
-      const complex=isOffline||_isHtmlCard2||_hasChatCard||_hasTavernTags||_hasCustomTags;
-      const parts=complex ? [line] : StickerLibrary.replyParts(stickers,line);
-      for(const text of parts)processedLines.push({text,from:'c'});
-
-    });
-    
-    // Consolidate this turn's voice lines before synthesis, keeping text and cards first.
-    const voiceLines=processedLines.filter(item=>item.doTts)
-    if(!voiceLines.length&&!c.offlineMode&&ttsApi.autoVoice===true&&store.get('autoVoiceEnabled',true)===true){
-      const candidates=processedLines.filter(item=>item.from==='c'&&!item.text.startsWith('[')&&!/^[（(][^:：()]+[:：](?:https?:\/\/|data:|blob:)/i.test(item.text)&&!item._recallAfter&&!item.musicCard&&!item.dateInvite)
-      // Preserve the chance of at least one success from the original per-line 20% trials.
-      if(candidates.length&&Math.random()<1-0.8**candidates.length){
-        const lastText=candidates[candidates.length-1]
-        lastText.doTts=true;voiceLines.push(lastText)
-      }
-    }
-    if(voiceLines.length){
-      const voiceText=voiceLines.map(item=>item.text.replace(/^\[语音\]\s*/, '').trim()).filter(Boolean).join('\n')
-      const otherLines=processedLines.filter(item=>!item.doTts)
-      processedLines.splice(0,processedLines.length,...otherLines)
-      if(voiceText)processedLines.push({text:'[语音] '+voiceText,from:'c',doTts:true})
-    }
+    const _output=parseAssistantChatOutput({c,targetCharId,reply,thoughts,timeStr,previousMessages:newArr.slice(0,firstReplyIndex),applySideEffects:true});
+    reply=_output.cleanedReply;
+    const processedLines=_output.processedLines;
 
     processedLines.forEach((item,_pi)=>{
-      const finalText=item.text
       const shouldTts=item.doTts||false
 
       // 角色回复：判断是否被拉黑！
-      let isBlocked = !!c.isBlocked
+      const isBlocked = !!c.isBlocked
       // 心声挂在最后一条普通文本消息上（不挂在红包/转账/礼物等特殊卡片上）
       const isLastItem = _pi === processedLines.length - 1
-      const msgThoughts = isLastItem ? thoughts : ''
-      const _msgObj={
-        from:'c',
-        text:finalText,
-        time:timeStr,
-        ts:Date.now(),
-        isFailed:isBlocked,
-        thoughts:msgThoughts,replyTurnId,replyAdvance:!pending.length,
-        mode:c.offlineMode?'offline':'online'
-      }
-      if(item._claimed) _msgObj._claimed=true
-      if(item._returned) _msgObj._returned=true
-      if(item._isReceiptCard) _msgObj._isReceiptCard=true
-      if(item._recallAfter) _msgObj._recallAfter=true
-      if(item._needMusicSearch) _msgObj._needMusicSearch=item._needMusicSearch
-      if(item.musicCard) _msgObj.musicCard=item.musicCard
-      if(item.dateInvite) _msgObj.dateInvite=item.dateInvite
+      const _msgObj=assistantMessageFromOutput(item,{c,timeStr,thoughts,isLast:isLastItem,replyTurnId,replyAdvance:!pending.length,isFailed:isBlocked});
       newArr.push(_msgObj)
 
       // 线上可以直接追加普通气泡；

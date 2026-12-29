@@ -7,8 +7,8 @@ const policy = html.slice(html.indexOf('function chatAutoVoiceEnabled(){'), html
 const start = html.indexOf('      const ttsText=shouldTts?');
 const automatic = html.slice(start, html.indexOf('      // 【核心修复2】', start));
 test('a reply keeps text first and combines all voice lines into one final message', () => {
-  const from = html.indexOf('    // Consolidate this turn');
-  const code = html.slice(from, html.indexOf('    processedLines.forEach', from));
+  const from = html.indexOf('  const voiceLines=processedLines.filter(item=>item.doTts)');
+  const code = html.slice(from, html.indexOf('  return {cleanedReply:reply,processedLines}', from));
   function merge(items, autoVoice = false, offlineMode = false, random = 0.1) {
     const ctx = { processedLines: items, c: { offlineMode }, ttsApi: { autoVoice },
       store: { get: () => true }, Math: { random: () => random } };

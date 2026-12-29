@@ -98,8 +98,8 @@ test('rendered manual buttons carry text selected using per-message mode', () =>
 });
 test('automatic voice-marker parsing filters before truncation and handles extracted next-line speech', () => {
   const h = harness(); h.ctx.c.offlineMode = true;
-  const start = html.indexOf('      const voiceMatch = line.match(');
-  const source = html.slice(start, html.indexOf('      // === [sticker:', start));
+  const start = html.indexOf('    const voiceMatch = line.match(');
+  const source = html.slice(start, html.indexOf('    const complex=isOffline', start));
   vm.runInContext('function parseVoice(line, next=""){ const idx=0, lines=[line,next], processedLines=[]; (function(){' + source + '})(); return processedLines; }', h.ctx);
   assert.equal(h.ctx.parseVoice('[语音回复] 他走近。“你好。”')[0].text, '[语音] 你好。');
   assert.equal(h.ctx.parseVoice('[语音回复] 我心想：“秘密。”').length, 0);
