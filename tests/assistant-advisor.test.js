@@ -182,6 +182,9 @@ test('greeting draft parser accepts JSON arrays and caps drafts at three', () =>
   const drafts = context.parseAssistantGreetingDrafts(JSON.stringify([' One ', '', 'Two', 'Three', 'Four']));
   assert.deepEqual(JSON.parse(JSON.stringify(drafts)), ['One', 'Two', 'Three']);
   assert.deepEqual(JSON.parse(JSON.stringify(context.parseAssistantGreetingDrafts('not JSON'))), []);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.parseAssistantGreetingDrafts(
+    '<think>drafting</think>```json\n{"drafts":["A","B","C"]}\n```'
+  ))), ['A', 'B', 'C']);
 });
 
 test('greeting generation sends only bounded character, bound persona, and optional scene data', async () => {
@@ -198,10 +201,11 @@ test('greeting generation sends only bounded character, bound persona, and optio
   assert.equal(result.ok, true);
   assert.equal(result.drafts.length, 3);
   assert.deepEqual(JSON.parse(context.request.messages[0].content), {
-    character: { name: 'Role', relation: 'Neighbor', personality: 'Warm', mood: '', status: 'At home', speakingStyle: 'Hello' },
+    character: { name: 'Role', relation: 'Neighbor', personality: 'Warm', speakingStyle: 'Hello' },
     userPersona: { name: 'Persona', identity: 'Writer', personality: 'Curious' },
     sceneRequest: 'Rainy day reunion'
   });
+  assert.match(context.request.system, /不能承接或续写任何既有聊天记录/);
   assert.equal(context.request.stream, false);
   assert.equal(context.request.timeout, 60000);
 });
