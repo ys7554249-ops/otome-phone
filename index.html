@@ -3371,20 +3371,23 @@ preference = 偏好记录（喜欢或讨厌的东西/雷点/小习惯）
 
 async function updateMemoryTableAfterSummary(charId, events, mem, api, isCurrent, onUpdate=()=>{}){
   const savedSummaryTime=mem.lastSummaryTime
-  const current=()=>isCurrent()&&mem.lastSummaryTime===savedSummaryTime
+  const key=_memKey(charId), memoryRef=mem
+  const isLive=()=>isCurrent()&&globalMemory[key]===memoryRef
   mem.tableStatus='档案正在更新…'
   saveGlobalMemory()
+  globalMemory[key]=memoryRef
   try{
     // Include consolidated facts so retrying after consumed events can repair an empty table.
     const updates=await extractMemoryTableUpdates(charId,`【已保存长期记忆】\n${mem.summary}\n【本次事件】\n${events}`,mem,api)
-    if(!current()) return
+    if(!isLive()||mem.lastSummaryTime!==savedSummaryTime) return
     const changed=mergeMemoryTable(mem,updates)
     mem.tableStatus=changed?'档案已更新':'档案已检查，无新增结构化事实'
   }catch(e){
-    if(!current()) return
+    if(!isLive()||mem.lastSummaryTime!==savedSummaryTime) return
     mem.tableStatus='档案更新失败，摘要已保存。请点击「立即提炼记忆」重试：'+e.message
   }
   saveGlobalMemory()
+  globalMemory[key]=memoryRef
   onUpdate()
 }
 

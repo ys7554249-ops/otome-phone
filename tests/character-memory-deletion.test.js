@@ -418,6 +418,42 @@ test('extraction keeps new events pending and late table updates respect deletio
   assert.equal(mem.keyEvents[0].text, '新的朋友圈');
 });
 
+test('table update survives save cloning and reports success to the memory panel', async () => {
+  let finishTable;
+  const cache = {};
+  const store = {
+    cache,
+    _realKey: key => `slot_default::${key}`,
+    get: (key, fallback) => cache[store._realKey(key)] !== undefined ? structuredClone(cache[store._realKey(key)]) : fallback,
+    set: (key, value) => { cache[store._realKey(key)] = JSON.parse(JSON.stringify(value)); },
+  };
+  let panelUpdates = 0;
+  const { ctx, c } = harness({
+    store,
+    callLLM: async () => ({ ok: true, text: '约好周五去书店。' }),
+    askAIJson: () => new Promise(resolve => { finishTable = resolve; }),
+  });
+  ctx.rememberChatTurn(c, [], [{ from: 'c', mode: 'offline', text: '周五去书店吧' }]);
+  assert.equal(await ctx.autoSummarizeMemory(c.id, true), true);
+  finishTable({});
+  await new Promise(resolve => setImmediate(resolve));
+  const pending = ctx.updateMemoryTableAfterSummary(c.id, '周五约定', ctx.getCharMemory(c.id), { key: 'test' }, () => true, () => panelUpdates++);
+  assert.equal(ctx.getCharMemory(c.id).tableStatus, '档案正在更新…');
+  finishTable({
+    profile: [{ k: '身份', v: '书店店员' }],
+    relation: [],
+    promise: [{ k: '见面', v: '周五书店' }],
+    preference: [],
+  });
+  await pending;
+  const mem = ctx.getCharMemory(c.id);
+  assert.equal(mem.tableStatus, '档案已更新');
+  assert.deepEqual(Array.from(mem.memoryTable.profile, item => ({ ...item })), [{ k: '身份', v: '书店店员' }]);
+  assert.deepEqual(Array.from(mem.memoryTable.promise, item => ({ ...item })), [{ k: '见面', v: '周五书店' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(cache['slot_default::globalMemory'][c.id].memoryTable)), JSON.parse(JSON.stringify(mem.memoryTable)));
+  assert.equal(panelUpdates, 1);
+});
+
 test('deletion unwinds state, removes only the linked duplicate turn and preserves consolidated memory', async () => {
   const { ctx, c, messages, db } = harness();
   const old = { from: 'c', mode: 'online', text: '这句重复的话' };
