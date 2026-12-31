@@ -33,10 +33,19 @@ test('person descriptions and empty descriptions use identity references', () =>
     const photo = ctx.chatPhotoRequest(desc, 'c');
     assert.deepEqual(Array.from(photo.opts.refs), ['identity.png']);
     assert.match(photo.prompt, /1girl/);
-    assert.match(photo.prompt, /only for character identity/);
+  assert.match(photo.prompt, /Use reference images only for character identity/);
     assert.match(photo.prompt, /Do not copy the reference background/);
-    assert.match(photo.prompt, /screen, frame or inset/);
+  assert.match(photo.prompt, /screen, frame or inset/);
   }
+});
+test('character photos preserve the reference medium without forcing photorealism', () => {
+  const { ctx } = setup();
+  const photo = ctx.chatPhotoRequest('宿舍里的自拍', 'c', { subject: 'character', prompt: 'black suit, short black hair' });
+  assert.match(photo.prompt, /preserve the visual style and rendering medium of the reference image/);
+  assert.match(photo.prompt, /reference image is authoritative for character identity and rendering style/);
+  assert.match(photo.prompt, /do not turn an illustrated or CG character into a photorealistic human/);
+  assert.doesNotMatch(photo.prompt, /realistic photography/);
+  assert.doesNotMatch(photo.prompt, /single natural candid photo/);
 });
 test('structured subject controls references and old random scene prompts discard portrait tags', () => {
   const { ctx } = setup();
@@ -67,7 +76,7 @@ test('pending and failed photos show honest placeholders without prompts', () =>
 test('private and group photos share the renderer, including completed feature-panel replies', () => {
   assert.match(html, /bubbleContent=chatPhotoHtml\(m,radius,\{charId:c.id\}\)/);
   const feature=html.slice(html.indexOf('const funcReply=async(userText,aiPrompt)=>{'),html.indexOf('    switch(fn){',html.indexOf('const funcReply=async(userText,aiPrompt)=>{')));
-  assert.match(feature, /saveMsgs\(targetCharId,newArr\)\s+if\(activeCharId===targetCharId\)\{updateDraft\(\);render\('chat'\)\}/);
+  assert.match(feature, /saveMsgs\(targetCharId,newArr\)\s+request\.finish\(true\)\s+if\(activeCharId===targetCharId\)\{updateDraft\(\);render\('chat'\)\}/);
   assert.match(html, /uContent=chatPhotoHtml\(m,uRadius\)/);
   assert.match(html, /contentHtml=chatPhotoHtml\(m,'12px',\{groupId:gid,charId:m.from\}\)/);
   const group = html.slice(html.indexOf('// Generate from this message'), html.indexOf("}else if(msgText.startsWith('[语音]'))"));

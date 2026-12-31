@@ -8381,14 +8381,15 @@ function chatPhotoRequest(desc,charId,structured={}){
   const c=charList.find(x=>x.id===charId)||{}
   const profile=c.gender||c.personality||''
   const gender=/女|female/i.test(profile)?'1girl':/男|\bmale\b/i.test(profile)?'1boy':'1person'
-  const base=imgApi.provider==='novelai'?'masterpiece, best quality':hasCharacter&&charRef(charId)?'high detail, preserve the visual style of the reference image':'realistic photography, high detail, natural lighting'
+  const hasIdentityRef=hasCharacter&&Boolean(charRef(charId))
+  const base=imgApi.provider==='novelai'?'masterpiece, best quality':hasIdentityRef?'high detail, preserve the visual style and rendering medium of the reference image':'realistic photography, high detail, natural lighting'
   // Discard unstructured model tags for scene-only shots: they may force a portrait.
   const content=structured.prompt&&(hasCharacter||structured.subject==='scene'||structured.hasCharacter===false)
     ? structured.prompt : (text||'自拍')
   const refs=hasCharacter?[charRef(charId)]:[]
   if(hasCharacter&&structured.includePersona===true)refs.push(personaRef())
-  const prompt=`${base}, ${content}, ${hasCharacter?gender+', natural pose':'no people, no portraits'}, single natural candid photo, no collage, no captions, no watermark`+
-    (hasCharacter?' . Use reference images only for character identity and facial appearance. Preserve facial proportions, eye color, hairstyle and rendering style of the reference. Create a new setting and composition. Do not copy the reference background or display the reference image inside a screen, frame or inset.':'')
+  const prompt=`${base}, ${content}, ${hasCharacter?gender+', natural pose':'no people, no portraits'}, ${hasIdentityRef?'single natural candid image':'single natural candid photo'}, no collage, no captions, no watermark`+
+    (hasCharacter?' . Use reference images only for character identity and facial appearance. The reference image is authoritative for character identity and rendering style. Preserve its visual medium, facial proportions, eye color, hairstyle and level of realism; do not turn an illustrated or CG character into a photorealistic human. Create a new setting and composition. Do not copy the reference background or display the reference image inside a screen, frame or inset.':'')
   return {prompt,opts:{refs:refs.filter(Boolean),strength:c.refStrength}}
 }
 
