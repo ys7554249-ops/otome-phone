@@ -44,6 +44,9 @@
 <script src="./sticker-import.js?v=20261213-pack-1"></script>
 <script src="./sticker-library.js?v=20261214-book-4"></script>
 <script src="./sticker-panel.js?v=20261213-pack-1"></script>
+<script src="./bridge-client.js?v=20261230-bridge-1"></script>
+<script src="./external-turn.js?v=20261230-turn-1"></script>
+<script src="./mcp-tools.js?v=20261230-tools-1"></script>
 <link rel="stylesheet" href="./sticker-panel.css?v=20261213-pack-1">
 <script>
 if('serviceWorker' in navigator){
@@ -870,7 +873,7 @@ const GLOBAL_KEYS = new Set([
   'fontLibrary','beautyLibrary',
   'machine_code','tavern_activated',
   'maxHistoryCount','autoImageEnabled','autoVoiceEnabled','autoBgMsgEnabled',
-  '_saves_meta','_currentSlot','_lastProtocol','modelUsageByDay'
+  '_saves_meta','_currentSlot','_lastProtocol','modelUsageByDay','bridge','externalMcpToolSettings'
 ]);
 
 // 当前存档 id（在 initAll 里从 DB 读）
@@ -1371,6 +1374,687 @@ function saveEmbApi(){store.set('embApi',embApi)}
 let memApi=store.get('memApi',{provider:'openai',name:'',key:'',baseUrl:'',model:''})
 function saveMemApi(){store.set('memApi',memApi)}
 function getMemApi(){ return (memApi && memApi.key) ? memApi : getApi() }
+let bridgeConfig=globalThis.OtomeBridgeClient.normalizeBridgeConfig(Object.assign({
+  wechatFallbackText:globalThis.OtomeExternalTurn.DEFAULT_WECHAT_FALLBACK
+},store.get('bridge',{})))
+function saveBridgeConfig(next){
+  bridgeConfig=globalThis.OtomeBridgeClient.normalizeBridgeConfig(next)
+  store.set('bridge',bridgeConfig)
+  return bridgeConfig
+}
+let _bridgeRuntime=null
+let _bridgeRuntimeSnapshot=null
+let _bridgeBindings=[]
+let _bridgeBindingsError=''
+let _bridgeBindingsLoaded=false
+let _bridgeBindingsRequest=0
+let _bridgeBindingCode=null
+let _bridgeBindingRoleId=''
+let _mcpToolCatalog={tools:[]}
+const _mcpToolSettings=globalThis.OtomeMcpTools.createToolSettingsStore(store,{key:globalThis.OtomeMcpTools.STORAGE_KEY})
+const ASSISTANT_MCP_OWNER='assistant'
+const _externalTurnPending=new Map()
+const _externalTurnLock=new Map()
+const _externalTurnIndexes=new Map()
+const _wechatInboundLocks=new Map()
+const _BRIDGE_CONNECTION_LABELS={
+  disabled:'未启用',disconnected:'未连接',ready:'连接已验证',connected:'事件流已连接',
+  reconnecting:'重新连接中',unauthorized:'客户端令牌被拒绝',stopped:'已停止'
+}
+function _bridgeStatusText(prefix){
+  const snapshot=_bridgeRuntimeSnapshot
+  if(!snapshot)return prefix||(bridgeConfig.enabled?'状态：已启用，尚未验证':'状态：未启用')
+  const lines=[(prefix?prefix+'：':'状态：')+(_BRIDGE_CONNECTION_LABELS[snapshot.connection]||snapshot.connection||'未知')]
+  if(snapshot.status?.protocolVersion)lines[0]+='（协议 v'+snapshot.status.protocolVersion+'）'
+  if(snapshot.connection!=='disabled'&&snapshot.connection!=='disconnected'){
+    lines.push('外部 MCP：'+(snapshot.externalMcpReady?'就绪':'未就绪')+'（'+(_mcpToolCatalog.tools.length||snapshot.toolCount||0)+' 个工具）')
+    ;(snapshot.status?.features?.externalMcp?.servers||[]).forEach(server=>lines.push('MCP '+String(server.serverId||'服务')+'：'+String(server.state||'未知')+(server.error?.code?' · '+server.error.code:'')))
+    lines.push('角色 MCP：'+(snapshot.roleMcpReady?'就绪':'未就绪'))
+    lines.push('微信回调：'+(snapshot.status?.features?.callback?.ready?'就绪':'未就绪')+(snapshot.status?.features?.callback?.error?' · '+snapshot.status.features.callback.error:''))
+    lines.push('客服账号：'+(snapshot.status?.features?.wechatAccount?.ready?'就绪':'未就绪')+(snapshot.status?.features?.wechatAccount?.error?' · '+snapshot.status.features.wechatAccount.error:''))
+    lines.push('微信客服配置：'+(snapshot.wechatReady?'完整':'待配置'))
+    lines.push('事件队列：待处理 '+(snapshot.pendingEvents||0)+' 条，失败 '+(snapshot.failedEvents||0)+' 条')
+  }
+  if(snapshot.lastError){
+    const error=snapshot.lastError
+    const decorated=Object.assign(new Error(error.message||'桥接请求失败'),error)
+    lines.push('最近错误：'+globalThis.OtomeBridgeClient.describeBridgeError(decorated))
+  }
+  if(snapshot.status?.features?.wechatKf?.latestError)lines.push('微信错误分类：'+snapshot.status.features.wechatKf.latestError)
+  return lines.join('\n')
+}
+function _bridgeFailedItemsHtml(){
+  const items=_bridgeRuntimeSnapshot?.failedItems||[]
+  if(!items.length)return '<div style="font-size:10px;color:var(--ink-l);padding:5px 0">暂无失败事件。</div>'
+  return items.map(item=>`<div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid rgba(232,160,180,.08)"><span style="flex:1;min-width:0;font-size:10px;color:var(--ink-l);overflow-wrap:anywhere">${escHtml(item.kind)} · ${escHtml(item.errorCode)} · 尝试 ${Number(item.attempts)||0}${item.kind==='wechat-reply'?` · 已发送 ${Number(item.sentParts)||0}/${Number(item.partCount)||0}`:''}</span>${item.retryable?`<button type="button" class="btn-sub _bridge_failure_retry" data-id="${escHtml(item.id)}" data-kind="${escHtml(item.kind)}" style="margin:0;padding:5px 8px;font-size:10px">重试</button>`:''}</div>`).join('')
+}
+function _renderBridgeFailedItems(){
+  const host=document.querySelector('#_bridge_failed_items')
+  if(!host)return
+  host.innerHTML=_bridgeFailedItemsHtml()
+  host.querySelectorAll('._bridge_failure_retry').forEach(button=>button.onclick=async()=>{
+    const failure=(_bridgeRuntimeSnapshot?.failedItems||[]).find(item=>item.id===button.dataset.id&&item.kind===button.dataset.kind)
+    if(!failure||failure.retryable!==true)return
+    button.disabled=true
+    try{
+      await globalThis.OtomeBridgeClient.retryWechatFailure(bridgeConfig,failure)
+      if(typeof showToast==='function')showToast('失败阶段已重新入队')
+      await _bridgeRuntime?.refresh()
+    }catch(error){
+      _bridgeRuntimeSnapshot={...(_bridgeRuntimeSnapshot||{}),lastError:{code:error.code||'retry_failed',message:error.message,layer:error.layer||'wechat',statusCode:error.statusCode||0}}
+    }finally{_refreshBridgeStatusView()}
+  })
+}
+function _mcpOwnerForCharacter(character){return 'character:'+((character&&character.id)||'')}
+function _mcpToolsEnabledForOwner(owner){
+  return bridgeConfig.enabled===true&&bridgeConfig.mcpEnabled===true&&
+    globalThis.OtomeMcpTools.selectedTools(owner,_mcpToolCatalog,_mcpToolSettings).length>0
+}
+function _mcpToolDefinitionsForOwner(owner){
+  if(!_mcpToolsEnabledForOwner(owner))return []
+  return globalThis.OtomeMcpTools.toolDefinitionsForOwner(owner,_mcpToolCatalog,_mcpToolSettings)
+}
+function _mcpToolCatalogForOwner(owner){
+  return globalThis.OtomeMcpTools.catalogForOwner(owner,_mcpToolCatalog,_mcpToolSettings)
+}
+function _refreshMcpToolCatalogFromView(force){
+  if(!bridgeConfig.enabled||!bridgeConfig.mcpEnabled||!bridgeConfig.baseUrl||!bridgeConfig.clientToken)return Promise.resolve(_mcpToolCatalog)
+  if(!force&&_mcpToolCatalog.tools.length)return Promise.resolve(_mcpToolCatalog)
+  return globalThis.OtomeBridgeClient.listMcpTools(bridgeConfig).then(value=>{
+    _mcpToolCatalog=globalThis.OtomeMcpTools.normalizeCatalog(value&&value.tools!==undefined?value:value)
+    return _mcpToolCatalog
+  }).catch(error=>{
+    console.warn('[mcp catalog]',error)
+    return _mcpToolCatalog
+  })
+}
+async function _confirmMcpDisclosure(owner,entry){
+  if(!entry||entry.selected!==true||entry.disclosed===true)return true
+  const disclosure=globalThis.OtomeMcpTools.disclosureFor(entry)
+  const text='即将启用外部 MCP 工具\n\n服务：'+disclosure.serverName+'\n工具：'+disclosure.title+'（'+disclosure.qualifiedName+'）\n审批模式：'+_mcpApprovalModeText(disclosure.approvalMode)+'\n将向模型发送的上下文类别：'+disclosure.contextCategories.join('、')
+  const accepted=await new Promise(resolve=>showNiceConfirm(text,()=>resolve(true),()=>resolve(false)))
+  if(!accepted)return false
+  _mcpToolSettings.set(owner,entry.qualifiedName,{enabled:true,approvalMode:entry.approvalMode,disclosed:true})
+  return true
+}
+function _mcpToolRowHtml(owner,tool){
+  const mode=tool.approvalMode||'always'
+  const disabled=bridgeConfig.mcpEnabled!==true?' disabled':''
+  return `<div class="mcp-tool-row" data-owner="${escHtml(owner)}" data-tool="${escHtml(tool.qualifiedName)}" style="padding:8px 0;border-bottom:1px solid rgba(232,160,180,.08)">`+
+    `<label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" class="_mcp_tool_toggle" data-owner="${escHtml(owner)}" data-tool="${escHtml(tool.qualifiedName)}" ${tool.selected?'checked':''}${disabled} style="margin-top:2px;accent-color:var(--rose)"><span style="flex:1;min-width:0"><span style="display:block;font-size:12px;color:var(--ink);overflow-wrap:anywhere">${escHtml(tool.title||tool.qualifiedName)}</span><span style="display:block;font-size:10px;color:var(--ink-l);margin-top:2px">${escHtml(tool.serverId)} · ${escHtml(tool.qualifiedName)}${tool.enabled===false?' · 桥接端已禁用':''}</span></span></label>`+
+    `<div style="display:flex;align-items:center;gap:6px;margin-top:6px;padding-left:26px"><span style="font-size:10px;color:var(--ink-l)">审批</span><select class="_mcp_tool_mode" data-owner="${escHtml(owner)}" data-tool="${escHtml(tool.qualifiedName)}"${disabled} style="font-size:11px;padding:4px 6px;border-radius:8px;border:1px solid rgba(232,160,180,.25)"><option value="always" ${mode==='always'?'selected':''}>每次确认</option><option value="read-only" ${mode==='read-only'?'selected':''}>只读免确认</option><option value="never" ${mode==='never'?'selected':''}>不使用</option></select></div>`+
+    `</div>`
+}
+function _mcpToolListHtml(owner,label){
+  const rows=_mcpToolCatalogForOwner(owner)
+  const enabled=rows.filter(tool=>tool.selected).length
+  return `<div class="mcp-tool-list" data-owner="${escHtml(owner)}" style="margin-top:8px"><div style="font-size:11px;color:var(--ink);font-weight:500">${escHtml(label)}（已启用 ${enabled}/${rows.length}）</div>`+
+    (rows.length?rows.map(tool=>_mcpToolRowHtml(owner,tool)).join(''):'<div style="font-size:11px;color:var(--ink-l);padding:8px 0">尚未获取到外部 MCP 工具目录</div>')+`</div>`
+}
+function _mcpFindTool(owner,name){
+  const target=String(name||'').trim()
+  if(!target)return null
+  const direct=globalThis.OtomeMcpTools.findTool(owner,target,_mcpToolCatalog,_mcpToolSettings)
+  if(direct)return direct
+  return globalThis.OtomeMcpTools.findToolBySchemaName(owner,target,_mcpToolCatalog,_mcpToolSettings)
+}
+function _mcpApprovalModeText(mode){
+  return {always:'每次确认','read-only':'只读免确认',never:'已禁用'}[mode]||mode
+}
+function _mcpApprovalPrompt(tool,args){
+  let argsText=''
+  try{argsText=JSON.stringify(args&&typeof args==='object'?args:{},null,2)}catch(e){argsText='{}'}
+  if(argsText.length>2000)argsText=argsText.slice(0,2000)+'\n…'
+  return '外部 MCP 工具请求调用\n\n服务：'+(tool.serverId||'未知')+'\n工具：'+(tool.title||tool.qualifiedName)+'（'+tool.qualifiedName+'）\n审批模式：'+_mcpApprovalModeText(tool.effectiveApproval)+'\n参数：\n'+argsText
+}
+function _confirmMcpToolCall(tool,args){
+  if(globalThis.OtomeMcpTools.approvalReadOnly(tool))return Promise.resolve(true)
+  if(!globalThis.OtomeMcpTools.approvalRequired(tool))return Promise.resolve(false)
+  return new Promise(resolve=>{
+    showNiceConfirm(_mcpApprovalPrompt(tool,args),()=>resolve(true),()=>resolve(false))
+  })
+}
+async function _mcpExecuteToolCall({owner,character=null,schemaName,args,signal}={}){
+  const T=globalThis.OtomeMcpTools
+  if(bridgeConfig.enabled!==true||bridgeConfig.mcpEnabled!==true)return T.errorResult({code:'mcp_disabled',message:'外部 MCP 工具访问未启用'})
+  const tool=_mcpFindTool(owner,schemaName)
+  if(!tool||tool.selected!==true)return T.errorResult({code:'mcp_tool_not_enabled',message:'该 MCP 工具未启用或已移除'})
+  if(tool.enabled===false)return T.errorResult({code:'mcp_tool_disabled',message:'桥接端已禁用该 MCP 工具'})
+  if(tool.effectiveApproval==='never')return T.errorResult({code:'mcp_tool_disabled',message:'该 MCP 工具的审批模式为禁用'})
+  if(tool.needsDisclosure)return T.errorResult({code:'mcp_tool_disclosure_required',message:'请先在连接中心确认该 MCP 工具的服务、上下文和审批模式'})
+  if(signal&&signal.aborted)return T.errorResult({code:'cancelled',message:'请求已取消'})
+  const approved=await _confirmMcpToolCall(tool,args)
+  if(!approved)return T.errorResult({code:'mcp_tool_rejected',message:'用户拒绝了该 MCP 工具调用'})
+  if(bridgeConfig.enabled!==true||bridgeConfig.mcpEnabled!==true)return T.errorResult({code:'mcp_disabled',message:'外部 MCP 工具访问已关闭'})
+  if(signal&&signal.aborted)return T.errorResult({code:'cancelled',message:'请求已取消'})
+  return _mcpRunApprovedTool(tool,args,signal)
+}
+async function _mcpRunApprovedTool(tool,args,signal){
+  const T=globalThis.OtomeMcpTools
+  if(bridgeConfig.enabled!==true||bridgeConfig.mcpEnabled!==true)return T.errorResult({code:'mcp_disabled',message:'外部 MCP 工具访问未启用'})
+  const safeArgs=args&&typeof args==='object'&&!Array.isArray(args)?args:{}
+  try{
+    const raw=await globalThis.OtomeBridgeClient.callMcpTool(bridgeConfig,tool.qualifiedName,safeArgs)
+    if(raw&&typeof raw==='object'&&Object.prototype.hasOwnProperty.call(raw,'text')){
+      raw.text=globalThis.OtomeMcpTools.sanitizeToolPayload(raw.text,globalThis.OtomeMcpTools.MAX_RESULT_CHARS)
+    }
+    const result=T.successResult(raw)
+    if(!result.ok)return result
+    result.serverId=result.serverId||tool.serverId
+    result.qualifiedName=result.qualifiedName||tool.qualifiedName
+    return result
+  }catch(error){
+    return T.errorResult(error,'mcp_tool_failed')
+  }
+}
+const _BRIDGE_DELIVERY_LABELS={
+  queued:'排队中',sending:'发送中',sent:'已发送',failed:'失败',expired:'已过期',received:'已接收'
+}
+function _bridgeBindingConfigured(){
+  return bridgeConfig.enabled===true&&Boolean(bridgeConfig.baseUrl)&&Boolean(bridgeConfig.clientToken)
+}
+function _bridgeBindingTime(value){
+  const time=Number(value)
+  if(!Number.isFinite(time)||time<=0)return '未知'
+  try{return new Date(time).toLocaleString('zh-CN',{hour12:false})}catch(e){return '未知'}
+}
+function _bridgeRoleList(){
+  return (Array.isArray(charList)?charList:[]).filter(c=>c&&!c.isDeleted&&!c.isHidden&&!(c.relation&&c.relation.includes('的粉丝')))
+}
+function _bridgeBindingSelectedRole(){
+  const roles=_bridgeRoleList()
+  return roles.find(c=>c.id===_bridgeBindingRoleId)
+    ||roles.find(c=>c.id===activeCharId)
+    ||roles[0]
+    ||null
+}
+function _bridgeBindingScopeForRole(character){
+  if(!character)return null
+  const personaId=String(character.bindPersonaId||(typeof activePersonaId!=='undefined'?activePersonaId:'')||'').trim()
+  const greeting=Number.isInteger(character.currentGreeting)?character.currentGreeting:0
+  return {characterId:String(character.id||''),personaId,greeting}
+}
+function _bridgeBindingRoleName(characterId){
+  const role=(Array.isArray(charList)?charList:[]).find(c=>c&&c.id===characterId)
+  return role&&role.name?role.name:(characterId?'已移除角色':'未知角色')
+}
+function _bridgeBindingScopeText(scope){
+  const input=scope&&typeof scope==='object'?scope:{}
+  const personaId=String(input.personaId||'').trim()
+  const persona=(Array.isArray(personaList)?personaList:[]).find(p=>p&&p.id===personaId)
+  const personaText=personaId?((persona&&persona.name)||'未命名马甲'):'当前马甲'
+  const rawGreeting=Number(input.greeting)
+  const greeting=Number.isInteger(rawGreeting)&&rawGreeting>=0?rawGreeting:0
+  return '角色：'+_bridgeBindingRoleName(String(input.characterId||''))+
+    ' · 马甲：'+personaText+' · '+(greeting===0?'默认开场白':'开场白分支 '+greeting)
+}
+function _bridgeExternalUserLabel(value){
+  const id=String(value||'').trim()
+  if(!id)return '未知微信用户'
+  if(id.length<=6)return '微信用户 '+id
+  return '微信用户 …'+id.slice(-6)
+}
+function _bridgeBindingDeliveryText(latest){
+  if(!latest)return '暂无投递记录'
+  const label=_BRIDGE_DELIVERY_LABELS[latest.state]||latest.state||'未知状态'
+  const detail=latest.errorCode?'（'+latest.errorCode+'）':''
+  const time=latest.updatedAt?' · '+_bridgeBindingTime(latest.updatedAt):''
+  return label+detail+time
+}
+function _bridgeBindingRoleOptionsHtml(){
+  const roles=_bridgeRoleList()
+  if(!roles.length)return '<option value="">暂无可用角色</option>'
+  const selected=_bridgeBindingSelectedRole()
+  return roles.map(role=>`<option value="${escHtml(role.id)}" ${selected&&role.id===selected.id?'selected':''}>${escHtml(role.name||'未命名角色')}</option>`).join('')
+}
+function _bridgeBindingCodeHtml(){
+  if(!_bridgeBindingConfigured())return '<div style="font-size:11px;color:var(--ink-l);line-height:1.7">启用桥接并保存后，可生成只能使用一次的微信绑定码。</div>'
+  const info=_bridgeBindingCode
+  if(!info||!info.code)return '<div style="font-size:11px;color:var(--ink-l);line-height:1.7">生成后，把 6 位绑定码发送到微信客服会话即可完成绑定。绑定码有有效期且只能使用一次。</div>'
+  if(Number(info.expiresAt)<=Date.now())return '<div class="_bridge_binding_code_expired" style="font-size:11px;color:#b06a6a;line-height:1.7">上一个绑定码已过期，请重新生成。</div>'
+  return `<div class="_bridge_binding_code_box" style="padding:10px;border-radius:12px;background:rgba(245,213,222,.24);border:1px solid rgba(232,160,180,.22)">`+
+    `<div style="font-size:11px;color:var(--ink-l)">一次性微信绑定码</div>`+
+    `<div class="_bridge_binding_code_value" style="font-size:24px;letter-spacing:6px;font-weight:600;color:var(--ink);margin:4px 0">${escHtml(info.code)}</div>`+
+    `<div style="font-size:10px;color:var(--ink-l);line-height:1.7">有效期至 ${escHtml(_bridgeBindingTime(info.expiresAt))}<br>${escHtml(_bridgeBindingScopeText(info.roleScope))}</div>`+
+    `</div>`
+}
+function _bridgeBindingsListHtml(){
+  if(!_bridgeBindingConfigured())return '<div style="font-size:11px;color:var(--ink-l);padding:6px 0">桥接未连接，无法读取当前绑定。</div>'
+  if(_bridgeBindingsError)return `<div class="_bridge_bindings_error" role="alert" style="font-size:11px;color:#b06a6a;line-height:1.7;padding:6px 0">绑定操作失败：${escHtml(_bridgeBindingsError)}</div>`
+  if(!_bridgeBindingsLoaded)return '<div style="font-size:11px;color:var(--ink-l);padding:6px 0">正在读取当前绑定…</div>'
+  if(!_bridgeBindings.length)return '<div style="font-size:11px;color:var(--ink-l);padding:6px 0">当前没有微信绑定。</div>'
+  return _bridgeBindings.map(binding=>{
+    const revoked=Number(binding.revokedAt)>0
+    const bindingId=String(binding.bindingId||'')
+    return `<div class="_bridge_binding_item" data-binding-id="${escHtml(bindingId)}" style="padding:10px 0;border-bottom:1px solid rgba(232,160,180,.1)">`+
+      `<div style="display:flex;align-items:flex-start;gap:8px"><div style="flex:1;min-width:0">`+
+      `<div style="font-size:12px;color:var(--ink);overflow-wrap:anywhere">${escHtml(_bridgeBindingScopeText(binding.roleScope))}</div>`+
+      `<div style="font-size:10px;color:var(--ink-l);line-height:1.8;margin-top:3px">`+
+      `客服账号：${escHtml(binding.openKfId||'未知')}<br>`+
+      `外部用户：${escHtml(_bridgeExternalUserLabel(binding.externalUserId))}<br>`+
+      `创建时间：${escHtml(_bridgeBindingTime(binding.createdAt))}<br>`+
+      `最新投递：${escHtml(_bridgeBindingDeliveryText(binding.latestDelivery))}`+
+      (revoked?`<br>状态：已撤销（${escHtml(_bridgeBindingTime(binding.revokedAt))}）`:'')+
+      `</div></div>`+
+      (revoked?'':`<button class="btn-sub _bridge_binding_revoke" data-binding-id="${escHtml(bindingId)}" type="button" style="margin:0;padding:6px 9px;font-size:11px">撤销</button>`)+
+      `</div></div>`
+  }).join('')
+}
+function _renderBridgeBindingSection(){
+  const codeHost=document.querySelector('#_bridge_binding_code')
+  if(codeHost)codeHost.innerHTML=_bridgeBindingCodeHtml()
+  const listHost=document.querySelector('#_bridge_bindings')
+  if(listHost)listHost.innerHTML=_bridgeBindingsListHtml()
+  const select=document.querySelector('#_bridge_binding_role')
+  if(select){
+    const selected=_bridgeBindingSelectedRole()
+    if(selected)select.value=selected.id
+    if(typeof select.disabled==='boolean')select.disabled=!_bridgeBindingConfigured()||!selected
+  }
+  const create=document.querySelector('#_bridge_binding_create')
+  if(create){
+    const selected=_bridgeBindingSelectedRole()
+    if(typeof create.disabled==='boolean')create.disabled=!_bridgeBindingConfigured()||!selected
+  }
+  _bindBridgeBindingControls()
+}
+function _bindBridgeBindingControls(){
+  const select=document.querySelector('#_bridge_binding_role')
+  if(select)select.onchange=()=>{
+    _bridgeBindingRoleId=select.value
+    _renderBridgeBindingSection()
+  }
+  const create=document.querySelector('#_bridge_binding_create')
+  if(create)create.onclick=()=>{void _createBridgeBindingFromView()}
+  document.querySelectorAll('._bridge_binding_revoke').forEach(button=>{
+    button.onclick=()=>{void _revokeBridgeBindingFromView(button.dataset.bindingId)}
+  })
+}
+async function _refreshBridgeBindingsFromView(){
+  const request=++_bridgeBindingsRequest
+  if(!_bridgeBindingConfigured()){
+    _bridgeBindings=[]
+    _bridgeBindingsError=''
+    _bridgeBindingsLoaded=true
+    _renderBridgeBindingSection()
+    return []
+  }
+  _bridgeBindingsError=''
+  _bridgeBindingsLoaded=false
+  _renderBridgeBindingSection()
+  try{
+    const rows=await globalThis.OtomeBridgeClient.listBindings(bridgeConfig)
+    if(request!==_bridgeBindingsRequest)return _bridgeBindings
+    _bridgeBindings=Array.isArray(rows)?rows:[]
+    _bridgeBindingsLoaded=true
+  }catch(error){
+    if(request!==_bridgeBindingsRequest)return _bridgeBindings
+    _bridgeBindings=[]
+    _bridgeBindingsError=globalThis.OtomeBridgeClient.describeBridgeError(error)
+    _bridgeBindingsLoaded=true
+  }
+  _renderBridgeBindingSection()
+  return _bridgeBindings
+}
+async function _createBridgeBindingFromView(){
+  const selected=_bridgeBindingSelectedRole()
+  if(!_bridgeBindingConfigured()||!selected)return null
+  const button=document.querySelector('#_bridge_binding_create')
+  if(button&&typeof button.disabled==='boolean')button.disabled=true
+  _bridgeBindingsError=''
+  try{
+    _bridgeBindingCode=await globalThis.OtomeBridgeClient.createBinding(bridgeConfig,_bridgeBindingScopeForRole(selected))
+    _renderBridgeBindingSection()
+    if(typeof showToast==='function')showToast('绑定码已生成，请在有效期内发送到微信客服会话')
+    return _bridgeBindingCode
+  }catch(error){
+    _bridgeBindingsError=globalThis.OtomeBridgeClient.describeBridgeError(error)
+    _renderBridgeBindingSection()
+    return null
+  }finally{
+    if(button&&typeof button.disabled==='boolean')button.disabled=!_bridgeBindingConfigured()||!_bridgeBindingSelectedRole()
+  }
+}
+function _confirmBridgeBindingRevoke(binding){
+  const text='撤销微信绑定\n\n'+_bridgeBindingScopeText(binding&&binding.roleScope)+
+    '\n客服账号：'+String(binding&&binding.openKfId||'未知')+
+    '\n外部用户：'+_bridgeExternalUserLabel(binding&&binding.externalUserId)+
+    '\n\n撤销后，新消息不再交给该角色；已同步的聊天记录会保留。'
+  return new Promise(resolve=>showNiceConfirm(text,()=>resolve(true),()=>resolve(false)))
+}
+async function _revokeBridgeBindingFromView(bindingId){
+  const binding=_bridgeBindings.find(item=>item.bindingId===bindingId)
+  if(!binding||Number(binding.revokedAt)>0)return null
+  if(!await _confirmBridgeBindingRevoke(binding))return null
+  try{
+    const revoked=await globalThis.OtomeBridgeClient.revokeBinding(bridgeConfig,bindingId)
+    if(typeof showToast==='function')showToast('已撤销微信绑定')
+    await _refreshBridgeBindingsFromView()
+    return revoked
+  }catch(error){
+    _bridgeBindingsError=globalThis.OtomeBridgeClient.describeBridgeError(error)
+    _renderBridgeBindingSection()
+    return null
+  }
+}
+function _refreshBridgeStatusView(prefix){
+  const el=document.querySelector('#_bridge_status')
+  if(el)el.textContent=_bridgeStatusText(prefix)
+  _renderBridgeFailedItems()
+}
+function _renderMcpToolLists(){
+  document.querySelectorAll('.mcp-tool-list-host').forEach(host=>{
+    const owner=host.dataset.owner
+    const label=owner===ASSISTANT_MCP_OWNER?'助手':((charList.find(c=>c.id===host.dataset.charId)?.name)||'当前角色')
+    host.innerHTML=_mcpToolListHtml(owner,label)
+  })
+}
+function _stopPageBridgeRuntime(){
+  if(!_bridgeRuntime)return
+  try{_bridgeRuntime.stop()}catch(e){console.error('[bridge stop]',e)}
+  _bridgeRuntime=null
+}
+function _startPageBridgeRuntime(config){
+  _stopPageBridgeRuntime()
+  _bridgeRuntimeSnapshot=null
+  const next=globalThis.OtomeBridgeClient.normalizeBridgeConfig(config)
+  const runtime=globalThis.OtomeBridgeClient.createClientRuntime(next,{
+    getAck:key=>store.get(key),
+    setAck:(key,value)=>store.set(key,value),
+    onState(snapshot){
+      if(_bridgeRuntime!==runtime)return
+      _bridgeRuntimeSnapshot=snapshot
+      _refreshBridgeStatusView()
+    },
+    onError(){
+      if(!document.querySelector('#_bridge_status'))return
+      _refreshBridgeStatusView()
+    },
+    onWechatInbound(event){
+      return _handleWechatInbound(event,next,()=>_bridgeRuntime===runtime)
+    },
+    onWechatDelivery(event){
+      if(_bridgeRuntime!==runtime)return {acceptToBridge:false}
+      _applyWechatDelivery(event.data?.payload)
+    },
+    onRoleMcpRequest(event){
+      if(_bridgeRuntime!==runtime)return {acceptToBridge:false}
+      return _handleRoleMcpRequest(event,next)
+    }
+  })
+  _bridgeRuntime=runtime
+  _bridgeRuntimeSnapshot=runtime.snapshot()
+  runtime.start()
+  if(next.enabled&&next.baseUrl&&next.clientToken){
+    void runtime.refresh().then(()=>_refreshMcpToolCatalogFromView(true)).then(()=>_renderMcpToolLists()).catch(()=>{})
+  }
+  _refreshBridgeStatusView()
+  return runtime
+}
+function _roleMcpResponseError(error,fallbackCode,fallbackMessage){
+  return globalThis.OtomeBridgeClient.roleMcpRejection(
+    error&&error.code||fallbackCode||'local_rejected',
+    error&&error.message||fallbackMessage||'本地客户端拒绝了该请求',
+    error&&error.retryable===true
+  )
+}
+function _roleMcpScopeForRequest(parsed){
+  const input=parsed&&parsed.roleScope||{}
+  return {
+    characterId:String(input.characterId||'').trim(),
+    personaId:String(input.personaId||'').trim(),
+    greeting:Number.isInteger(input.greeting)&&input.greeting>=0?input.greeting:0
+  }
+}
+function _roleMcpRoleForRequest(parsed){
+  const scope=_roleMcpScopeForRequest(parsed)
+  if(!scope.characterId)return {scope,rejection:globalThis.OtomeBridgeClient.roleMcpRejection('invalid_role_scope','角色 MCP 请求缺少角色标识')}
+  const rejection=_externalScopeRejection(scope.characterId,{personaId:scope.personaId},scope.greeting)
+  if(rejection)return {scope,rejection}
+  return {scope,character:charList.find(c=>c&&c.id===scope.characterId)||null,rejection:null}
+}
+function _roleMcpCapabilityFlags(){
+  const base={
+    read:bridgeConfig.enabled===true&&bridgeConfig.roleMcpEnabled===true,
+    write:bridgeConfig.enabled===true&&bridgeConfig.roleMcpEnabled===true&&bridgeConfig.roleMcpWriteEnabled===true,
+    wechat:bridgeConfig.enabled===true&&bridgeConfig.wechatEnabled===true
+  }
+  return base
+}
+function _roleMcpListRoles(){
+  const roles=_bridgeRoleList().map(character=>{
+    const scope=_bridgeBindingScopeForRole(character)||{characterId:character.id,personaId:'',greeting:0}
+    return {
+      characterId:String(character.id||''),
+      name:String(character.name||''),
+      relationship:String(character.relation||''),
+      relationshipLabel:String(character.relation||''),
+      capabilities:_roleMcpCapabilityFlags(),
+      roleScope:scope
+    }
+  })
+  return {roles}
+}
+function _roleMcpRoleHistory(character,limit){
+  const messages=getMsgs(character.id)
+  const bound=Math.max(1,Math.min(200,Number.isInteger(limit)?limit:50))
+  const visible=messages.filter(message=>message&&!message.isSystem&&!message.isCard&&!message._isCard&&!message.toolPayload&&!message.toolCalls&&!message.toolCallsResult)
+  const slice=visible.slice(-bound)
+  return {
+    characterId:String(character.id||''),
+    messages:slice.map(message=>({
+      id:String(message._memoryId||''),
+      from:message.from==='u'?'user':message.from==='c'?'assistant':String(message.from||''),
+      text:message.text==null?'':String(message.text),
+      time:String(message.time||''),
+      ts:Number(message.ts)||0,
+      channel:String(message.channel||''),
+      deliveryState:String(message.deliveryState||'')
+    })),
+    limit:bound
+  }
+}
+function _roleMcpMemory(character){
+  const memory=getCharMemory(character.id)
+  return {
+    characterId:String(character.id||''),
+    summary:String(memory.summary||''),
+    memoryTable:memory.memoryTable||{profile:[],relation:[],promise:[],preference:[]},
+    memoryTableText:typeof getMemoryTableText==='function'?getMemoryTableText(memory):'',
+    lastUpdate:Number(memory.lastUpdate)||0
+  }
+}
+function _roleMcpRoleProfile(character,include){
+  const includeKey=String(include||'profile')
+  const profile={
+    characterId:String(character.id||''),
+    name:String(character.name||''),
+    relationship:String(character.relation||''),
+    relationshipLabel:String(character.relation||''),
+    personality:String(character.personality||''),
+    mood:String(character.mood||''),
+    status:String(character.status||''),
+    quote:String(character.quote||''),
+    greeting:Number.isInteger(character.currentGreeting)?character.currentGreeting:0,
+    roleScope:_bridgeBindingScopeForRole(character)||{characterId:String(character.id||''),personaId:'',greeting:0}
+  }
+  if(includeKey==='memory')return {...profile,memory:_roleMcpMemory(character)}
+  if(includeKey==='history')return {...profile,history:_roleMcpRoleHistory(character,50)}
+  return profile
+}
+function _roleMcpConfirmationText(parsed,scope,character){
+  const operation=String(parsed.operation||'')
+  const labels={
+    append_user_message:'追加用户消息',
+    generate_role_reply:'生成角色回复',
+    send_role_message:'发送角色消息'
+  }
+  const sourceClient=String(parsed.source&&parsed.source.client||'external-mcp')
+  const requestId=String(parsed.source&&parsed.source.requestId||parsed.idempotencyKey||'').trim()
+  const text=String(parsed.text||'')
+  return '外部 MCP 请求写入本地聊天\n\n'+
+    '请求方：'+sourceClient+(requestId?'（请求 '+requestId+'）':'')+'\n'+
+    '操作：'+(labels[operation]||operation)+'（'+operation+'）\n'+
+    '目标角色：'+(character.name||scope.characterId)+'（'+scope.characterId+'）\n'+
+    '角色范围：'+_bridgeBindingScopeText(scope)+'\n'+
+    (operation==='send_role_message'?'发送渠道：'+(parsed.channel.trim()||'local')+'\n':'')+
+    '内容：\n'+(text||'（续写，无新增用户消息）')
+}
+function _roleMcpConfirmWrite(parsed,scope,character){
+  const text=_roleMcpConfirmationText(parsed,scope,character)
+  if(typeof showNiceConfirm!=='function')return Promise.resolve(false)
+  return new Promise(resolve=>showNiceConfirm(text,()=>resolve(true),()=>resolve(false)))
+}
+function _roleMcpMessageFrom(from,parsed,character){
+  const message={
+    from,
+    text:parsed.text,
+    time:new Date().toLocaleTimeString('zh-CN',{hour12:false}),
+    ts:Date.now(),
+    replied:from==='c',
+    mode:character.offlineMode?'offline':'online'
+  }
+  globalThis.OtomeExternalTurn.normalizeMessageMetadata(message,{
+    channel:'mcp',externalMessageId:parsed.eventId,sourceClientId:parsed.source.requestId
+  })
+  message._memoryId=uid()
+  return message
+}
+async function _roleMcpWriteMessage(parsed,scope,character,config,checkScope){
+  const append=parsed.operation==='append_user_message'
+  const rawChannel=String(parsed.channel||'local').trim()
+  const channel=append?'local':['wechat','wechat-kf','wechat_kf'].includes(rawChannel)?'wechat-kf':rawChannel
+  const unavailable=()=>globalThis.OtomeBridgeClient.roleMcpRejection('channel_unavailable','请求的发送渠道不可用或存在多个匹配的微信绑定')
+  const previous=messages=>parsed.eventId&&messages.find(item=>item.channel==='mcp'&&item.from===(append?'u':'c')&&item.externalMessageId===parsed.eventId)
+  let binding=null
+  if(channel!=='local'){
+    if(channel!=='wechat-kf'||config.wechatEnabled!==true)return unavailable()
+    const originalBinding=previous(getMsgs(character.id))?.externalConversationId
+    const bindings=await globalThis.OtomeBridgeClient.listBindings(config)
+    const rejection=checkScope()
+    if(rejection)return rejection
+    const matches=bindings.filter(item=>item.bindingId&&!item.revokedAt&&item.roleScope&&
+      item.roleScope.characterId===scope.characterId&&
+      item.roleScope.personaId===scope.personaId&&
+      item.roleScope.greeting===scope.greeting&&
+      (!config.openKfId||item.openKfId===config.openKfId)&&
+      (!originalBinding||item.bindingId===originalBinding))
+    if(matches.length!==1)return unavailable()
+    binding=matches[0]
+  }
+  const messages=getMsgs(character.id)
+  let message=previous(messages)
+  if(!message){
+    message=_roleMcpMessageFrom(append?'u':'c',parsed,character)
+    if(binding)message.externalConversationId=binding.bindingId
+    messages.push(message)
+    saveMsgs(character.id,messages)
+    if(!append)rememberChatTurn(character,[],[message],[],{channel:'mcp'})
+    if(_curPage==='chat'&&activeCharId===character.id)render('chat')
+  }
+  const result={characterId:character.id,messageId:message._memoryId,message,channel}
+  if(!binding)return {accepted:true,result}
+  if(message.externalConversationId!==binding.bindingId)return unavailable()
+  const key=store._realKey(_msgKey(character.id))
+  const idempotencyKey=['role-mcp',channel,binding.bindingId,parsed.eventId||message._memoryId].join(':')
+  let outboundId='',errorCode=''
+  try{
+    const payload=await globalThis.OtomeBridgeClient.postWechatReply(config,{
+      idempotencyKey,
+      bindingId:binding.bindingId,
+      parts:[{text:message.text}],
+      localMessageIds:[message._memoryId]
+    })
+    const reply=payload.data.reply
+    message.deliveryState=['expired','sent','failed'].includes(reply.state)?reply.state:'queued'
+    outboundId=reply.outboundId||reply.id||''
+  }catch(error){
+    message.deliveryState=message.deliveryState||'failed'
+    errorCode=error&&error.code||'channel_unavailable'
+  }
+  // Update only the original message; the user can edit or switch chats while posting.
+  const latest=store.get(key,[])
+  if(latest.some(item=>item._memoryId===message._memoryId)){
+    store.set(key,latest.map(item=>item._memoryId===message._memoryId?{...item,deliveryState:message.deliveryState}:item))
+    if(_curPage==='chat'&&activeCharId===character.id&&store._realKey(_msgKey(character.id))===key)render('chat')
+  }
+  return {accepted:true,result:{...result,deliveryState:message.deliveryState,outboundId,idempotencyKey,...(errorCode?{errorCode}:{})}}
+}
+async function _roleMcpGenerateRoleReply(parsed,scope,character){
+  const requestId=parsed.eventId||parsed.requestId
+  const text=String(parsed.text||'').trim()
+  return processExternalChatTurn({
+    charId:character.id,
+    ...(text?{text}:{advance:true}),
+    source:'mcp',
+    externalMessageId:requestId||('mcp-'+uid()),
+    sourceClientId:parsed.source&&parsed.source.requestId||requestId,
+    roleScope:scope,
+    mode:'online',
+    roleTurnExpiresAt:parsed.expiresAt,
+    deliveryState:'received'
+  })
+}
+async function _handleRoleMcpRequest(event,config){
+  const B=globalThis.OtomeBridgeClient
+  const parsed=B.parseRoleMcpRequest(event)
+  const activeConfig=config||bridgeConfig||{}
+  if(!parsed.supported){
+    return B.roleMcpRejection('unknown_role_mcp_operation','不支持的角色 MCP 操作')
+  }
+  if(activeConfig.enabled!==true||activeConfig.roleMcpEnabled!==true){
+    return B.roleMcpRejection('role_mcp_disabled','角色 MCP 访问未启用')
+  }
+  if(parsed.mode==='write'&&activeConfig.roleMcpWriteEnabled!==true){
+    return B.roleMcpRejection('role_mcp_write_disabled','角色 MCP 写入未启用')
+  }
+  if(parsed.operation==='list_roles')return {accepted:true,result:_roleMcpListRoles()}
+  const {scope,character,rejection}=_roleMcpRoleForRequest(parsed)
+  if(rejection)return rejection
+  if(!character)return B.roleMcpRejection('role_not_found','角色不存在或已移除')
+  try{
+    if(parsed.operation==='get_role'){
+      return {accepted:true,result:_roleMcpRoleProfile(character,parsed.arguments&&parsed.arguments.include)}
+    }
+    if(parsed.operation==='get_role_memory')return {accepted:true,result:_roleMcpMemory(character)}
+    if(parsed.operation==='get_role_history'){
+      const limit=parsed.arguments&&parsed.arguments.limit
+      if(limit!==undefined&&(!Number.isInteger(limit)||limit<1||limit>200)){
+        return B.roleMcpRejection('invalid_mcp_arguments','limit 必须是 1 到 200 的整数')
+      }
+      return {accepted:true,result:_roleMcpRoleHistory(character,limit===undefined?50:Number(limit))}
+    }
+    if(parsed.operation!=='generate_role_reply'&&!parsed.text.trim())return B.roleMcpRejection('invalid_mcp_arguments',parsed.operation+' 需要非空文本')
+    const savedConfig=bridgeConfig
+    const slot=store._realKey('charList')
+    const checkScope=()=>{
+      if(parsed.expiresAt&&parsed.expiresAt<=Date.now())return B.roleMcpRejection('request_expired','角色 MCP 请求已过期')
+      if(bridgeConfig!==savedConfig)return B.roleMcpRejection('role_mcp_config_changed','桥接配置已变化，请重新发起请求')
+      if(store._realKey('charList')!==slot||!charList.includes(character))return B.roleMcpRejection('role_scope_mismatch','本地角色范围已变化')
+      return _externalScopeRejection(scope.characterId,scope,scope.greeting)
+    }
+    const stale=checkScope()
+    if(stale)return stale
+    const confirmed=await _roleMcpConfirmWrite(parsed,scope,character)
+    if(!confirmed)return B.roleMcpRejection('mcp_write_rejected','用户拒绝了该角色 MCP 写入请求')
+    const changed=checkScope()
+    if(changed)return changed
+    if(parsed.operation==='append_user_message'||parsed.operation==='send_role_message'){
+      return await _roleMcpWriteMessage(parsed,scope,character,savedConfig,checkScope)
+    }
+    if(parsed.operation==='generate_role_reply'){
+      const generated=await _roleMcpGenerateRoleReply(parsed,scope,character)
+      if(generated&&generated.accepted===false)return B.roleMcpRejection(generated.errorCode,generated.message,generated.retryable)
+      return {accepted:true,result:generated}
+    }
+    return B.roleMcpRejection('unknown_role_mcp_operation','不支持的角色 MCP 操作')
+  }catch(error){
+    return _roleMcpResponseError(error,'local_failed','本地客户端处理角色 MCP 请求失败')
+  }
+}
+function _restartPageBridgeRuntime(config){
+  return _startPageBridgeRuntime(config||bridgeConfig)
+}
 function stripLegacyCharacterAffection(characters){
   let changed=false
   if(Array.isArray(characters)) for(const character of characters){
@@ -3220,6 +3904,7 @@ function boundedMemoryText(text, bytes=6000){
 // 智能清洗记忆片段（保留动作与心理描写，过滤系统标签和多余空白）
 function formatMemorySnippet(text, maxLen = 60) {
   if (!text) return '';
+  if (typeof text !== 'string' && (text.toolPayload || text.toolCalls || text.toolCallsResult)) return '';
   let s = (globalThis.StickerLibrary?.brief(text)??String(text))
     .replace(/（系统指令[：:][^）]+）/g, '')
     .replace(/\(系统指令[：:][^)]+\)/g, '')
@@ -3449,19 +4134,29 @@ function addMemoryEvent(charId,text,source,mode,meta,messages){
   if(evt.source!=='模式切换') storeMemoryVec(charId, evt.text, evt.source)
 }
 
-function rememberChatTurn(c, users, replies, facts){
+function rememberChatTurn(c, users, replies, facts, metadata){
   const messages=[...users,...replies]
   if(!messages.length) return
+  const normalizeSource=value=>{
+    const raw=String(value||'').trim()
+    if(!raw)return ''
+    if(globalThis.OtomeExternalTurn)return globalThis.OtomeExternalTurn.normalizeSource(raw)
+    if(raw==='wechat'||raw==='wechat_kf'||raw==='wechat-kf')return 'wechat-kf'
+    if(raw==='role-mcp'||raw==='role_mcp'||raw==='mcp')return 'mcp'
+    return ''
+  }
+  const source=normalizeSource(metadata&&metadata.channel)||
+    normalizeSource(messages.find(message=>message&&message.channel)?.channel)||'chat'
   const valid=(Array.isArray(facts)?facts:[]).slice(0,3).filter(f=>
     f&&['事实','承诺','关系','偏好'].includes(f.kind)&&['user','assistant'].includes(f.from)&&
     typeof f.quote==='string'&&f.quote.trim().length>=4&&f.quote.length<=80&&
     (f.from==='user'?users:replies).some(m=>formatMemorySnippet(m.text,Infinity).includes(f.quote)))
   const text=[...new Set(valid.map(f=>`${f.kind}·${f.from==='user'?'用户':c.name}：${f.quote}`))].join('；')
-  if(text) addMemoryEvent(c.id,text,'chat',c.offlineMode?'offline':'online',false,messages)
+  if(text) addMemoryEvent(c.id,text,source,c.offlineMode?'offline':'online',false,messages)
   else {
     // Keep provenance without copying narrative. Recovery reads the original messages.
     const mem=getCharMemory(c.id)
-    mem.keyEvents.push({id:uid(),text:'待提炼聊天',pending:true,source:'chat',mode:c.offlineMode?'offline':'online',time:new Date().toLocaleString(),messageIds:messages.map(m=>m._memoryId ||= uid())})
+    mem.keyEvents.push({id:uid(),text:'待提炼聊天',pending:true,source,mode:c.offlineMode?'offline':'online',time:new Date().toLocaleString(),messageIds:messages.map(m=>m._memoryId ||= uid())})
     if(mem.keyEvents.length>1000)mem.keyEvents=mem.keyEvents.slice(-1000)
     mem.lastUpdate=Date.now();saveGlobalMemory()
   }
@@ -3477,7 +4172,8 @@ function removeChatMessages(c, history, removed){
   const ids=new Set(removed.map(m=>m?._memoryId).filter(Boolean))
   const legacy=turns.map(m=>({mode:m.mode,snip:formatMemorySnippet(m.text).slice(0,20)})).filter(m=>m.snip.length>=4)
   const legacySurvivors=new Set(remaining.filter(isTurn).map(m=>m.mode+':'+formatMemorySnippet(m.text).slice(0,20)))
-  const kept=mem.keyEvents.filter(ev=>ev.source!=='模式切换'&&(ev.source!=='chat'||!(ev.messageIds
+  const linkedOnly=ev=>['chat','wechat-kf','mcp'].includes(ev.source)||ev.source===undefined
+  const kept=mem.keyEvents.filter(ev=>ev.source!=='模式切换'&&(!linkedOnly(ev)||!(ev.messageIds
     ? ev.messageIds.some(id=>ids.has(id))
     : legacy.some(({mode,snip})=>(!mode||!ev.mode||mode===ev.mode)&&!legacySurvivors.has(mode+':'+snip)&&ev.text.includes(snip)))))
   const offlineDeleted=turns.some(m=>m.mode==='offline'||(!m.mode&&c.offlineMode))
@@ -3809,11 +4505,11 @@ async function searchMemoryByVector(charId,query,topK,scope=captureMemoryScope(c
  
 const _memorySummariesInFlight=new Set()
 function getChatMessages(charId){
-  return getMsgs(charId).filter(m=>!m.isSystem&&!m.isCard&&!m._isCard&&(m.from==='u'||m.from==='c'))
+  return getMsgs(charId).filter(m=>!m.isSystem&&!m.isCard&&!m._isCard&&!m.toolPayload&&!m.toolCalls&&!m.toolCallsResult&&(m.from==='u'||m.from==='c'))
 }
 function getMemoryHistory(charId){
   const messages=getChatMessages(charId)
-  const records=messages.map(m=>({_memoryId:m._memoryId,from:m.from,mode:m.mode,time:m.time,text:formatMemorySnippet(m.text,Infinity)})).filter(m=>m.text)
+  const records=messages.map(m=>({_memoryId:m._memoryId,from:m.from,mode:m.mode,time:m.time,text:formatMemorySnippet(m.text,Infinity),channel:m.channel||'chat'})).filter(m=>m.text)
   return {total:messages.length,records}
 }
 function _splitMemoryBatches(items){
@@ -3903,7 +4599,7 @@ async function summarizeMemoryHistory(charId, count='all', onProgress=()=>{}, on
   if(!records.length){alert('暂无可总结的文字聊天记录');return false}
   const name=charList.find(c=>c.id===charId)?.name||'角色'
   // Split oversized messages too; never silently truncate old conversations.
-  const batches=_splitMemoryBatches(records.map(m=>({text:`[时间: ${m.time||'未知'} | ${m.mode==='offline'?'线下':'线上'} | ${m.from==='u'?'用户':name}] ${m.text}\n`,record:m})))
+  const batches=_splitMemoryBatches(records.map(m=>({text:`[时间: ${m.time||'未知'} | ${m.channel&&m.channel!=='chat'?(m.channel==='wechat-kf'?'微信':'MCP')+' · ':''}${m.mode==='offline'?'线下':'线上'} | ${m.from==='u'?'用户':name}] ${m.text}\n`,record:m})))
   const revision=mem._deleteRevision
   let originalSummary=mem.summary
   const isCurrent=()=>scope.valid()&&_memKey(charId)===key&&globalMemory[key]===mem&&mem._deleteRevision===revision&&mem.summary===originalSummary
@@ -4111,12 +4807,12 @@ function getMsgs(cid){
       if(Array.isArray(oldArr)&&oldArr.length){
         store.set(key,oldArr);
         store.del(oldKey);
-        return store.get(key,[]);
+        return globalThis.OtomeExternalTurn.normalizeMessages(store.get(key,[]));
       }
     }
     return [];
   }
-  return Array.isArray(raw)?raw:[];
+  return Array.isArray(raw)?globalThis.OtomeExternalTurn.normalizeMessages(raw):[];
 }
 
 const _chatRequestsInFlight=new Set()
@@ -4340,19 +5036,21 @@ function _restoreChatRegeneration(charId,messages,memory,eventSnapshot){
   memory.keyEvents=eventSnapshot.slice()
   saveGlobalMemory()
 }
-function _rollbackChatReply(charId,messageSnapshot,pendingTokens){
+function _rollbackChatReply(charId,messageSnapshot,pendingTokens,discardIds=[]){
   const identity=message=>JSON.stringify([message.from,message.ts,message.time,message.text,message.image])
+  const identityOf=message=>message&&message._memoryId?message.from+':'+message._memoryId:identity(message)
+  const discard=new Set(discardIds&&typeof discardIds[Symbol.iterator]==='function'?discardIds:[])
   const remaining=new Map()
   messageSnapshot.forEach(message=>{
     if(message.from==='u'){
-      const key=identity(message)
+      const key=identityOf(message)
       remaining.set(key,(remaining.get(key)||0)+1)
     }
   })
   const restored=messageSnapshot.map(message=>({...message}))
   getMsgs(charId).forEach(message=>{
-    if(message.from!=='u')return
-    const key=identity(message)
+    if(message.from!=='u'||discard.has(message._memoryId))return
+    const key=identityOf(message)
     const count=remaining.get(key)||0
     if(count)remaining.set(key,count-1)
     else restored.push({...message})
@@ -4364,8 +5062,399 @@ function _rollbackChatReply(charId,messageSnapshot,pendingTokens){
 
 function saveMsgs(cid,arr){
   const c=charList.find(x=>x.id===(cid||activeCharId));
+  if(Array.isArray(arr))globalThis.OtomeExternalTurn.normalizeMessages(arr);
   // Preserve offline branches even after switching back to online chat.
   store.set(_msgKey(cid),c?.offlineMode||arr.some(m=>m.mode==='offline')?arr.slice():arr.slice(-500));
+}
+
+function _externalSourceLabel(source){
+  if(source==='wechat-kf')return '微信'
+  if(source==='mcp')return 'MCP'
+  return source==='chat'?'聊天':''
+}
+function _messageMetadataHtml(message){
+  const label=_externalSourceLabel(message&&message.channel)
+  if(!label)return ''
+  const stateValues={received:'已接收',queued:'已排队',sent:'已发送',failed:'发送失败',expired:'已过期'}
+  const state=globalThis.OtomeExternalTurn.normalizeDeliveryState(message&&message.deliveryState)
+  const stateLabel=stateValues[state]||''
+  return `<div class="_msg-meta" style="font-size:9px;color:var(--ink-l);opacity:.75;margin-top:3px">来源：${escHtml(label)}${stateLabel?' · 投递：'+escHtml(stateLabel):''}</div>`
+}
+
+function _externalTurnInput(input){
+  const event=input&&input.event?input.event:null
+  const envelope=event&&(event.payload||event.data||event.event)||input||{}
+  const envelopeObj=envelope&&typeof envelope==='object'&&!Array.isArray(envelope)?envelope:{}
+  const data=envelopeObj.payload&&typeof envelopeObj.payload==='object'&&!Array.isArray(envelopeObj.payload)?envelopeObj.payload:envelopeObj
+  const args=data.arguments&&typeof data.arguments==='object'&&!Array.isArray(data.arguments)?data.arguments:{}
+  const roleScope=(data.roleScope&&typeof data.roleScope==='object'?data.roleScope:envelopeObj.roleScope&&typeof envelopeObj.roleScope==='object'?envelopeObj.roleScope:{})
+  const sourceRaw=input&&(input.source||input.channel)||data.channel||data.provider||(
+    event&&(event.type==='wechat.inbound'||event.type==='wechat-inbound')?'wechat-kf':''
+  )||(
+    event&&(event.type==='mcp.request'||event.type==='mcp-request')?'mcp':''
+  )
+  const source=globalThis.OtomeExternalTurn.normalizeSource(sourceRaw)
+  const characterId=String(input&&input.charId||data.characterId||args.roleScope&&args.roleScope.characterId||roleScope.characterId||envelopeObj.characterId||'').trim()
+  const textValue=input&&Object.hasOwn(input,'text')?input.text:(data.text==null?(args.text==null?'':args.text):data.text)
+  const text=typeof textValue==='string'?textValue.trim():''
+  const externalMessageId=String(
+    input&&input.externalMessageId||data.externalMessageId||data.providerMessageId||data.inputMessageId||
+    envelopeObj.externalMessageId||envelopeObj.providerMessageId||''
+  ).trim()
+  const externalConversationId=String(
+    input&&input.externalConversationId||data.externalConversationId||
+    [data.openKfId||data.open_kfid||envelopeObj.openKfId||envelopeObj.open_kfid||'',data.externalUserId||data.external_userid||envelopeObj.externalUserId||envelopeObj.external_userid||''].filter(Boolean).join(':')||
+    ''
+  ).trim()
+  const sourceClientId=String(
+    input&&input.sourceClientId||data.sourceClientId||data.bindingId||data.requestId||
+    data.source&&typeof data.source==='object'&&data.source.requestId||
+    envelopeObj.sourceClientId||envelopeObj.bindingId||envelopeObj.requestId||
+    (data.source&&typeof data.source==='object'?data.source.client||'':'')||
+    (envelopeObj.source&&typeof envelopeObj.source==='object'?envelopeObj.source.client||'':'')||''
+  ).trim()
+  const deliveryState=globalThis.OtomeExternalTurn.normalizeDeliveryState(
+    input&&input.deliveryState||data.deliveryState
+  )||'received'
+  const mode=input&&input.mode||data.mode||''
+  const advance=input&&input.advance===true||data.advance===true
+  const argsScope=args.roleScope&&typeof args.roleScope==='object'?args.roleScope:{}
+  const greetingValue=roleScope.greeting!==undefined?roleScope.greeting:(argsScope.greeting!==undefined?argsScope.greeting:data.greeting)
+  const greeting=Number(greetingValue)
+  return {
+    eventId:String(event&&event.eventId||event&&event.id||envelopeObj.eventId||input&&input.eventId||'').trim(),
+    idempotencyKey:String(envelopeObj.idempotencyKey||input&&input.idempotencyKey||event&&event.idempotencyKey||'').trim(),
+    data,roleScope,source,characterId,text,externalMessageId,externalConversationId,
+    sourceClientId,deliveryState,mode,advance,
+    roleGreeting:Number.isInteger(greeting)&&greeting>=0?greeting:null,
+    roleTurnExpiresAt:Number(data.roleTurnExpiresAt||envelopeObj.roleTurnExpiresAt)||null
+  }
+}
+
+function _applyWechatDelivery(payload,key){
+  const {roleScope,state,localMessageIds,inboundMessageId,bindingId}=payload||{}
+  if(!roleScope?.characterId||!Number.isInteger(roleScope.greeting)||!inboundMessageId||!bindingId||!Array.isArray(localMessageIds)||!['queued','sent','failed','expired'].includes(state))return
+  const ids=new Set(localMessageIds)
+  const matches=message=>ids.has(message._memoryId)&&message.from==='c'&&message.channel==='wechat-kf'&&message.sourceClientId===bindingId&&message.externalMessageId===inboundMessageId
+  if(!key){
+    const suffix='::msgs_'+roleScope.characterId+'_g'+roleScope.greeting
+    const candidates=Object.keys(store.cache).filter(item=>item.endsWith(suffix)&&Array.isArray(store.cache[item])&&store.cache[item].some(matches))
+    if(candidates.length!==1)return
+    key=candidates[0]
+  }
+  const messages=store.get(key,[])
+  let changed=false
+  const updated=messages.map(message=>{
+    if(!matches(message)||message.deliveryState===state||['sent','expired'].includes(message.deliveryState)||(message.deliveryState==='failed'&&state==='queued'))return message
+    changed=true
+    return {...message,deliveryState:state}
+  })
+  if(changed){
+    store.set(key,updated)
+    if(typeof _curPage!=='undefined'&&_curPage==='chat'&&activeCharId===roleScope.characterId&&key===store._realKey(_msgKey(activeCharId)))render('chat')
+  }
+}
+
+async function _handleWechatInbound(event,config,isCurrent){
+  const parsed=_externalTurnInput({event})
+  const bindingId=String(parsed.data.bindingId||'')
+  const inboundMessageId=parsed.externalMessageId
+  if(!bindingId||!inboundMessageId||!parsed.externalConversationId||!parsed.eventId)return {accepted:false,errorCode:'invalid_turn_input'}
+  const slot=store._realKey('charList')
+  const deferred={accepted:false,acceptToBridge:false}
+  const lockKey=parsed.externalConversationId
+  const previous=_wechatInboundLocks.get(lockKey)||Promise.resolve()
+  const running=previous.catch(()=>{}).then(async()=>{
+    if(!isCurrent()||store._realKey('charList')!==slot)return deferred
+    const key=store._realKey('msgs_'+parsed.characterId+'_g'+parsed.roleGreeting)
+    const result=await processExternalChatTurn({event})
+    if(!result.accepted)return result
+    if(!isCurrent()||store._realKey('charList')!==slot)return deferred
+    const {localMessageIds,replyMessageIds}=result
+    const outbound=result.outbound?.[0]
+    if(!outbound?.parts?.length)return {accepted:false,errorCode:'invalid_reply'}
+    let reply
+    try{
+      reply=(await globalThis.OtomeBridgeClient.postWechatReply(config,{
+        bindingId,inboundMessageId,idempotencyKey:outbound.idempotencyKey,parts:outbound.parts,localMessageIds:replyMessageIds
+      })).data.reply
+    }catch(error){
+      if(!error.statusCode||error.retryable||[401,403,429].includes(error.statusCode)||error.statusCode>=500)throw error
+      _applyWechatDelivery({roleScope:parsed.roleScope,state:'failed',localMessageIds:replyMessageIds,inboundMessageId,bindingId},key)
+      return {accepted:false,errorCode:error.code||'outbound_failed',localMessageIds,replyMessageIds}
+    }
+    const state=reply.state==='sending'?'queued':reply.state
+    _applyWechatDelivery({roleScope:parsed.roleScope,state,localMessageIds:replyMessageIds,inboundMessageId,bindingId},key)
+    return {accepted:true,localMessageIds,replyMessageIds,outboundId:reply.outboundId,deliveryState:state}
+  })
+  _wechatInboundLocks.set(lockKey,running)
+  try{return await running}finally{if(_wechatInboundLocks.get(lockKey)===running)_wechatInboundLocks.delete(lockKey)}
+}
+
+function _externalScopeRejection(characterId,roleScope,greeting){
+  const c=charList.find(item=>item&&item.id===characterId)
+  if(!c||c.isDeleted||c.isHidden)return {accepted:false,errorCode:'role_not_found',message:'外部消息对应的角色不存在'}
+  const scope=roleScope||{}
+  const personaId=String(scope.personaId||'').trim()
+  const boundPersona=String(c.bindPersonaId||'').trim()
+  if(personaId&&boundPersona&&personaId!==boundPersona)return {accepted:false,errorCode:'role_scope_mismatch',message:'外部消息对应的马甲已变化'}
+  if(personaId&&!boundPersona&&personaId!==String(activePersonaId||'').trim())return {accepted:false,errorCode:'role_scope_mismatch',message:'当前马甲与外部消息不一致'}
+  const expected=greeting===null||greeting===undefined
+    ?Number(c.currentGreeting||0)
+    :greeting
+  const current=Number.isInteger(c.currentGreeting)?c.currentGreeting:0
+  if(expected!==current)return {accepted:false,errorCode:'role_scope_mismatch',message:'聊天分支已切换'}
+  return null
+}
+
+async function _processExternalChatTurn(input){
+  const parsed=_externalTurnInput(input)
+  if(!parsed.characterId||(!parsed.text&&!parsed.advance))return {accepted:false,errorCode:'invalid_turn_input',message:'外部回合缺少角色或文本'}
+  const scopeRejection=_externalScopeRejection(parsed.characterId,parsed.roleScope,parsed.roleGreeting)
+  if(scopeRejection)return scopeRejection
+  const c=charList.find(item=>item&&item.id===parsed.characterId)
+  const slot=store._realKey('charList')
+  const lockKey=parsed.externalConversationId||parsed.characterId
+  const previous=_externalTurnLock.get(lockKey)||Promise.resolve()
+  const current=previous.catch(()=>{}).then(async()=>{
+    if(store._realKey('charList')!==slot)return {accepted:false,acceptToBridge:false}
+    const changed=_externalScopeRejection(parsed.characterId,parsed.roleScope,parsed.roleGreeting)
+    if(changed)return changed
+    if(parsed.roleTurnExpiresAt&&parsed.roleTurnExpiresAt<=Date.now())return {accepted:false,errorCode:'request_expired',message:'外部回合已过期'}
+    if(sending||_chatRequestsInFlight.has(parsed.characterId))return {accepted:false,retryable:true,errorCode:'chat_busy',message:'角色正在生成回复'}
+    const metadata={
+      channel:parsed.source||'',externalConversationId:parsed.externalConversationId,
+      externalMessageId:parsed.externalMessageId,sourceClientId:parsed.sourceClientId,
+      deliveryState:parsed.deliveryState
+    }
+    const messages=getMsgs(parsed.characterId)
+    const messageSnapshot=messages.map(item=>({...item}))
+    let userMessage=null
+    if(parsed.text){
+      userMessage={
+        from:'u',text:parsed.text,time:new Date().toLocaleTimeString('zh-CN',{hour12:false}),
+        ts:Date.now(),replied:false,mode:parsed.mode||((parsed.source||c.offlineMode===undefined)?'online':(c.offlineMode?'offline':'online'))
+      }
+      if(parsed.mode)userMessage.mode=parsed.mode
+      globalThis.OtomeExternalTurn.normalizeMessageMetadata(userMessage,metadata)
+      userMessage._memoryId=uid()
+      messages.push(userMessage)
+    }
+    const pending=messages.filter(item=>item.from==='u'&&!item.replied&&!item.isSystem)
+    const pendingTokens=_snapshotPendingUserMessages(messages)
+    const discardIds=userMessage?[userMessage._memoryId]:[]
+    if(userMessage||pendingTokens.length)saveMsgs(parsed.characterId,messages)
+    const pendingLength=pending.length
+    const remainingTimeout=parsed.roleTurnExpiresAt&&parsed.roleTurnExpiresAt>Date.now()
+      ?Math.max(1,parsed.roleTurnExpiresAt-Date.now())
+      :300000
+    const request=_beginChatRequest(parsed.characterId,{
+      timeoutMs:remainingTimeout,
+      onCancel:()=>{try{_rollbackChatReply(parsed.characterId,messageSnapshot,pendingTokens,discardIds)}catch(error){console.error('[external turn cancel rollback]',error)}},
+      onTimeout:()=>{try{_rollbackChatReply(parsed.characterId,messageSnapshot,pendingTokens,discardIds)}catch(error){console.error('[external turn timeout rollback]',error)}}
+    })
+    if(!request)return {accepted:false,retryable:true,errorCode:'chat_busy',message:'角色正在生成回复'}
+    try{
+      const replyTurn=pending.length?_replyUserTurn(messages.map(item=>({...item}))):_advanceUserTurn(messages.map(item=>({...item})))
+      const history=replyTurn.history.concat(replyTurn.events)
+      const turnUsers=userMessage?[userMessage]:pending
+      const aiRes=await window.getSmartChatReply(turnUsers.map(item=>item.text||(item.image?'（发送了图片）':'')),c,request.updatePartial,{
+        signal:request.signal,history,userMessages:turnUsers,continuityHistory:messages.map(item=>({...item})),advance:!pending.length
+      })
+      if(!request.active)return {accepted:false,retryable:true,errorCode:'request_cancelled',message:'外部回合已取消'}
+      if(aiRes&&aiRes.err){
+        _rollbackChatReply(parsed.characterId,messageSnapshot,pendingTokens,discardIds)
+        request.finish(false)
+        return {accepted:false,retryable:true,errorCode:'role_reply_failed',message:aiRes.err}
+      }
+      const committed=commitChatReply({
+        c,targetCharId:parsed.characterId,pendingTokens,pendingLength,aiRes,
+        reply:aiRes&&aiRes.text,thoughts:aiRes&&aiRes.thoughts,metadata
+      })
+      if(!committed.ok)return {accepted:false,retryable:true,errorCode:'role_reply_failed',message:committed.error||'角色回复失败'}
+      const replies=committed.messages.slice(committed.firstReplyIndex)
+      const outboundText=parsed.source==='wechat-kf'
+        ?globalThis.OtomeExternalTurn.projectWechatText(replies,bridgeConfig.wechatFallbackText)
+        :replies.map(item=>item&&item.text).filter(Boolean).join('\n')
+      const outbound=[{idempotencyKey:parsed.source==='wechat-kf'&&parsed.eventId?'wechat-reply:'+parsed.eventId:[parsed.source,parsed.externalConversationId,parsed.externalMessageId].filter(Boolean).join(':'),parts:[{text:outboundText}]}]
+      request.finish(true)
+      if(typeof _curPage!=='undefined'&&_curPage==='chat'&&activeCharId===parsed.characterId)render('chat')
+      return {
+        accepted:true,source:parsed.source,localMessageIds:userMessage?[userMessage._memoryId]:[],
+        replyMessageIds:replies.map(item=>item._memoryId).filter(Boolean),outbound,
+        deliveryState:parsed.deliveryState,messages:[...(userMessage?[userMessage]:[]),...replies],replies
+      }
+    }catch(error){
+      if(request.active)_rollbackChatReply(parsed.characterId,messageSnapshot,pendingTokens,discardIds)
+      request.finish(false)
+      return {accepted:false,retryable:true,errorCode:error&&error.code||'local_failed',message:error&&error.message||'外部回合处理失败'}
+    }
+  })
+  const tail=current.catch(()=>{})
+  _externalTurnLock.set(lockKey,tail)
+  try{return await current}finally{if(_externalTurnLock.get(lockKey)===tail)_externalTurnLock.delete(lockKey)}
+}
+
+async function processExternalChatTurn(input){
+  const parsed=_externalTurnInput(input)
+  const source=parsed.source||globalThis.OtomeExternalTurn.normalizeSource(parsed.idempotencyKey&&parsed.idempotencyKey.split(':')[0])
+  const externalMessageId=parsed.externalMessageId||parsed.eventId||parsed.idempotencyKey
+  const storageKey=store._realKey(globalThis.OtomeExternalTurn.STORAGE_KEY)
+  if(!_externalTurnIndexes.has(storageKey))_externalTurnIndexes.set(storageKey,globalThis.OtomeExternalTurn.createIdempotencyIndex(store,{key:storageKey}))
+  const runner=globalThis.OtomeExternalTurn.createExternalTurn({index:_externalTurnIndexes.get(storageKey),processTurn:_processExternalChatTurn,aiId:()=>uid()})
+  const pending={get:key=>_externalTurnPending.get(storageKey+key),has:key=>_externalTurnPending.has(storageKey+key),set:(key,value)=>_externalTurnPending.set(storageKey+key,value),delete:key=>_externalTurnPending.delete(storageKey+key)}
+  const result=source&&externalMessageId
+    ?await runner.run({...parsed,source,externalMessageId,pending})
+    :await _processExternalChatTurn({...parsed,source,externalMessageId})
+  if(result&&result.accepted&&result.acceptToBridge!==false)result.acceptToBridge=true
+  return result
+}
+
+// Shared reply commit for manual chat and external turns. Callers own request
+// lifetime and final UI refresh; this function commits messages, side effects,
+// state, and memory through the same path.
+function commitChatReply({
+  c,
+  targetCharId,
+  pendingTokens=[],
+  pendingLength=0,
+  aiRes,
+  reply,
+  thoughts,
+  metadata={},
+  onCommitted
+}={}){
+  const charId=targetCharId||c?.id
+  if(!c||!charId||!aiRes)throw new Error('commitChatReply requires c, targetCharId and aiRes')
+  if(aiRes.err)return {ok:false,error:aiRes.err,messages:getMsgs(charId)}
+  const newArr=getMsgs(charId)
+  const turnUsers=newArr.filter(m=>pendingTokens.some(p=>p.token===m._replyRequestToken))
+  const firstReplyIndex=newArr.length
+  _finishPendingUserMessages(newArr,pendingTokens,true)
+  const timeStr=ftime(now()),replyTurnId=uid()
+  const _output=parseAssistantChatOutput({c,targetCharId:charId,reply,thoughts,timeStr,previousMessages:newArr.slice(0,firstReplyIndex),applySideEffects:true})
+  reply=_output.cleanedReply
+  const processedLines=_output.processedLines
+
+  processedLines.forEach((item,_pi)=>{
+    const shouldTts=item.doTts||false
+    const isBlocked=!!c.isBlocked
+    const isLastItem=_pi===processedLines.length-1
+    const _msgObj=assistantMessageFromOutput(item,{c,timeStr,thoughts,isLast:isLastItem,replyTurnId,replyAdvance:!pendingLength,isFailed:isBlocked})
+    _msgObj._memoryId ||= uid()
+    globalThis.OtomeExternalTurn.normalizeMessageMetadata(_msgObj,metadata)
+    newArr.push(_msgObj)
+
+    const ttsText=shouldTts?chatTtsText(_msgObj,c,_msgObj.mode==='offline'):''
+    if(shouldTts&&chatAutoVoiceEnabled()&&!c.isBlocked&&ttsApi.key&&ttsText){
+      const epoch=chatAutoAudioEpoch
+      const canPlay=()=>epoch===chatAutoAudioEpoch&&chatAutoVoiceEnabled()&&!c.isBlocked
+      _msgObj._memoryId ||= uid()
+      ;(async()=>{
+        if(ttsText.length>10000){showToast('语音文本过长，请手动分段播放');return}
+        for(const segment of splitTtsText(ttsText)){
+          if(!canPlay())return
+          const url=await genTTS(segment,c.voiceId?{voice:c.voiceId,voiceId:c.voiceId}:null)
+          if(!url)return
+          if(!canPlay()||!_msgObj._memoryId){URL.revokeObjectURL(url);return}
+          const current=getMsgs(charId)
+          const saved=current.find(m=>m._memoryId===_msgObj._memoryId)
+          if(!saved){URL.revokeObjectURL(url);return}
+          playTtsUrl(url,CHAT_AUTO_AUDIO_OWNER,canPlay)
+        }
+        const current=getMsgs(charId)
+        const saved=current.find(m=>m._memoryId===_msgObj._memoryId)
+        if(!saved||!canPlay())return
+        saved.text='[语音] '+ttsText
+        saveMsgs(charId,current)
+        if(document.getElementById('_msglist')&&activeCharId===charId)render('chat')
+      })()
+    }
+
+    const isCurrentPage=Boolean(document.getElementById('_msglist')&&activeCharId===charId)
+    newArr[newArr.length-1].read=isCurrentPage
+  })
+
+  const turnReplies=newArr.slice(firstReplyIndex)
+  recordChatState(c,turnReplies.at(-1),aiRes.state)
+  rememberChatTurn(c,turnUsers,turnReplies,aiRes.memoryFacts,metadata)
+
+  if(aiRes.cardHtml){
+    const card={from:'c',replyTurnId,replyAdvance:!pendingLength,text:aiRes.cardHtml,time:timeStr,mode:'offline',isCard:true,_isCard:true}
+    globalThis.OtomeExternalTurn.normalizeMessageMetadata(card,metadata)
+    newArr.push(card)
+  }
+  saveMsgs(charId,newArr)
+  if(onCommitted)onCommitted(newArr)
+  autoSummarizeMemory(charId)
+
+  const _djItems=newArr.slice(firstReplyIndex).filter(m=>m._needMusicSearch)
+  if(_djItems.length){
+    ;(async()=>{
+      for(const dm of _djItems){
+        const kw=dm._needMusicSearch
+        try{
+          const results=await _itunesSearch(kw.replace(/[-—~～]/g,' '),10)
+          if(results.length){
+            const parts=kw.split(/[-—~～]/).map(s=>s.trim())
+            const norm=s=>String(s||'').toLowerCase().replace(/[\s\p{P}]/gu,'')
+            const s=results.find(s=>norm(s.title)===norm(parts[0])&&(!parts[1]||norm(s.artist).includes(norm(parts[1]))))
+            if(!s){showToast('未找到匹配歌曲：'+kw);continue}
+            let playUrl='',playTitle=s.title,playArtist=s.artist
+            if(_userMusicApi()){
+              const full=await _userSearch(s.title+' '+s.artist,1)
+              if(full&&full.url){playUrl=full.url;playTitle=full.title||s.title;playArtist=full.artist||s.artist}
+            }
+            if(!playUrl)playUrl=s.url
+            if(playUrl){
+              let idx=musicList.findIndex(m=>m.title===playTitle&&m.artist===playArtist)
+              if(idx<0){
+                musicList.push({id:uid(),title:playTitle,artist:playArtist,audioId:'',url:playUrl,cover:s.cover||'',addTime:new Date().toLocaleString()})
+                saveMusicList()
+                idx=musicList.length-1
+              }
+              const _dArr=getMsgs(charId)
+              const _di=_dArr.findIndex(m=>m._needMusicSearch===kw&&m.time===dm.time)
+              if(_di>=0){
+                _dArr[_di].musicCard={title:playTitle,artist:playArtist,cover:s.cover||'',url:playUrl}
+                _dArr[_di].text=`[音乐] ${playTitle} - ${playArtist}`
+                delete _dArr[_di]._needMusicSearch
+                saveMsgs(charId,_dArr)
+                if(chatAutoVoiceEnabled()&&!c.isBlocked&&activeCharId===charId)playMusicAt(idx,true)
+                if(document.getElementById('_msglist')&&activeCharId===charId){window._chatForceBottom=true;render('chat')}
+              }
+              showToast(`${c.name}点了一首「${playTitle}」`)
+            }
+          }
+        }catch(e){console.log('点歌搜索失败:',e)}
+      }
+    })()
+  }
+
+  const _recallItems=newArr.filter(m=>m._recallAfter&&m.from==='c')
+  if(_recallItems.length){
+    setTimeout(()=>{
+      const _rArr=getMsgs(charId)
+      let changed=false
+      _recallItems.forEach(ri=>{
+        const fi=_rArr.findIndex(m=>m._recallAfter&&m.text===ri.text&&m.from==='c')
+        if(fi>=0){
+          _rArr[fi].text='对方撤回了一条消息'
+          _rArr[fi]._recalled=true
+          delete _rArr[fi]._recallAfter
+          changed=true
+        }
+      })
+      if(changed){
+        saveMsgs(charId,_rArr)
+        if(document.getElementById('_msglist')&&activeCharId===charId){
+          window._chatForceBottom=true;render('chat')
+        }
+      }
+    },2000+Math.random()*3000)
+  }
+
+  return {ok:true,messages:newArr,replies:turnReplies,processedLines,timeStr,firstReplyIndex}
 }
 
 // ===== 头像 =====
@@ -7703,7 +8792,7 @@ function showNiceConfirm(text, onOk, onCancel){
   box.style.cssText = `width:100%;max-width:320px;background:${n?'#2a2035':'#fef8f4'};border-radius:20px;padding:22px 20px 18px;border:1px solid ${n?'rgba(200,180,220,.1)':'rgba(232,160,180,.2)'};box-shadow:0 12px 36px rgba(0,0,0,.15);text-align:center;font-family:'Noto Serif SC',serif;`;
   
   box.innerHTML = `
-    <div style="font-size:14px;color:${n?'#e0d0e8':'var(--ink)'};line-height:1.7;letter-spacing:1px;white-space:pre-wrap;margin-bottom:20px">${escHtml(text)}</div>
+    <div style="font-size:14px;color:${n?'#e0d0e8':'var(--ink)'};line-height:1.7;letter-spacing:1px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto;margin-bottom:20px">${escHtml(text)}</div>
     <div style="display:flex;gap:12px">
       <div id="_nc_cancel" style="flex:1;padding:10px;border-radius:16px;background:${n?'rgba(255,255,255,.05)':'rgba(255,255,255,.6)'};border:1px solid ${n?'rgba(200,180,220,.15)':'rgba(232,160,180,.25)'};color:${n?'#c0b0c8':'var(--ink-l)'};font-size:12.5px;letter-spacing:1px;cursor:pointer">取消</div>
       <div id="_nc_ok" style="flex:1;padding:10px;border-radius:16px;background:linear-gradient(135deg,var(--rose-l),#f0c8d4);color:var(--ink);font-size:12.5px;font-weight:500;letter-spacing:1px;cursor:pointer;box-shadow:0 2px 8px rgba(232,160,180,.25)">确定</div>
@@ -11810,6 +12899,7 @@ let _selected=new Set()
 // ==========================================
 window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     const memoryScope=captureMemoryScope(c.id);
+    const mcpOwner=typeof _mcpOwnerForCharacter==='function'?_mcpOwnerForCharacter(c):''
     // Ignore retired fields in native status replies. Custom cards keep their own fields.
     const dropLegacyStatus = text => {
       if(/<\/?(?:status|ztl|plot|StatusBar|novel_status|div|style|html|details)\b|```/i.test(text)) return text;
@@ -12083,7 +13173,43 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
       // 统一单次调用（HTML预设已包含在 sysPrompt 中，渲染层会自动拆分剧情和HTML卡片）
       const maxTokens = _cardHit ? 8192 : (c.offlineMode ? 16384 : 8192);
       const finalSys = _cardHit ? (cardPrompt + '\n\n（角色背景仅作填充参考）\n' + sys) : (sys + cardPrompt);
-      r = await callLLM({ system: finalSys, messages: hist, preserveHistory:!!c.offlineMode, maxTokens, onChunk:reportChunk, signal:requestOptions.signal });
+      const mcpDefs=typeof _mcpToolDefinitionsForOwner==='function'?_mcpToolDefinitionsForOwner(mcpOwner):[]
+      if(mcpDefs.length){
+        const toolHist=hist.slice()
+        let toolRequest
+        let usedTools=false
+        try{
+          toolRequest=await callLLM({system:finalSys,messages:toolHist,preserveHistory:!!c.offlineMode,maxTokens,tools:mcpDefs,toolChoice:'auto',stream:false,signal:requestOptions.signal})
+          for(let round=0;round<globalThis.OtomeMcpTools.MAX_ROUNDS;round++){
+            if(!toolRequest.ok)break
+            const toolCalls=(Array.isArray(toolRequest.toolCalls)?toolRequest.toolCalls:[]).slice(0,globalThis.OtomeMcpTools.MAX_CALLS_PER_ROUND)
+            if(!toolCalls.length)break
+            usedTools=true
+            toolHist.push({role:'assistant',content:toolRequest.text||'',tool_calls:toolCalls.map(call=>({id:call.id,type:'function',function:{name:call.name,arguments:JSON.stringify(call.args||{})}}))})
+            for(const call of toolCalls){
+              if(requestOptions.signal?.aborted)break
+              const outcome=await _mcpExecuteToolCall({owner:mcpOwner,character:c,schemaName:call.name,args:call.args,signal:requestOptions.signal})
+              toolHist.push({role:'tool',tool_call_id:call.id,content:globalThis.OtomeMcpTools.structuredToolMessage(outcome)})
+            }
+            if(requestOptions.signal?.aborted)break
+            if(round===globalThis.OtomeMcpTools.MAX_ROUNDS-1)break
+            const nextToolRequest=await callLLM({system:finalSys,messages:toolHist,preserveHistory:true,maxTokens,tools:mcpDefs,toolChoice:'auto',stream:false,signal:requestOptions.signal})
+            if(!nextToolRequest.ok){toolRequest=nextToolRequest;break}
+            toolRequest=nextToolRequest
+          }
+        }catch(e){toolRequest={ok:false,err:String(e&&e.message||e),text:String(e&&e.message||e)}}
+        if(requestOptions.signal?.aborted&&!toolRequest?.ok){
+          r=toolRequest
+        }else if(toolRequest&&toolRequest.ok&&usedTools){
+          r=await callLLM({system:finalSys+'\n\n工具阶段已结束。请只根据已有信息给出最终聊天回复，不要调用工具，也不要输出工具调用格式。',messages:toolHist,preserveHistory:true,maxTokens,onChunk:reportChunk,signal:requestOptions.signal})
+        }else if(toolRequest&&toolRequest.ok){
+          r=toolRequest
+        }else{
+          r=await callLLM({system:finalSys,messages:hist,preserveHistory:!!c.offlineMode,maxTokens,onChunk:reportChunk,signal:requestOptions.signal})
+        }
+      }else{
+        r = await callLLM({ system: finalSys, messages: hist, preserveHistory:!!c.offlineMode, maxTokens, onChunk:reportChunk, signal:requestOptions.signal });
+      }
       if(!r.ok) return { text: r.text || '（API 调用失败：未知错误）', thoughts: '', err: r.err||r.text, partialText:r.partialText, incomplete:r.incomplete };
     }
 
@@ -12932,6 +14058,7 @@ const radius=bubbleVisual.borderRadius
       ${avatarEl(c,30)}
     </div>`
 
+      const metadataHtml=_messageMetadataHtml(m)
       const toolsHtml=!isU?`
   <div style="display:flex;align-items:center;gap:8px;margin-top:4px;white-space:nowrap;">
     ${replyActions.has(idx)&&typeof m.thoughts==='string'&&m.thoughts.trim()?`<div class="_readmind" data-idx="${idx}" title="查看已保存的心声，不调用 API" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">读心</div>`:''}
@@ -14983,7 +16110,7 @@ txt = '\u2063BLMX_RENDERED\u2063';
         bubbleRow.innerHTML = `
           <div style="flex:0 0 auto">${avatarEl(isU?P():c,30)}</div>
           <div style="${_cardIframeHtml?'flex:1;max-width:calc(100% - 38px)':'flex:0 1 auto;max-width:88%'};min-width:0;display:flex;flex-direction:column;gap:2px">
-${bubbleContent}${toolsHtml}</div>
+${bubbleContent}${metadataHtml}${toolsHtml}</div>
         `
       }
 
@@ -15022,6 +16149,7 @@ ${bubbleContent}${toolsHtml}</div>
             </div>
 
             ${bubbleContent}
+            ${metadataHtml}
             ${toolsHtml}
           </div>
         `
@@ -17240,155 +18368,20 @@ try {
 
 if(!request.active)return
 
-if(typing.parentElement) typing.remove()
-    const newArr=getMsgs(targetCharId)
-
-    const turnUsers=newArr.filter(m=>pendingTokens.some(p=>p.token===m._replyRequestToken));
-    const firstReplyIndex=newArr.length;
-    _finishPendingUserMessages(newArr,pendingTokens,true)
-    const timeStr=ftime(now()),replyTurnId=uid()
-    const isOffline=c.offlineMode||false
-    const _output=parseAssistantChatOutput({c,targetCharId,reply,thoughts,timeStr,previousMessages:newArr.slice(0,firstReplyIndex),applySideEffects:true});
-    reply=_output.cleanedReply;
-    const processedLines=_output.processedLines;
-
-    processedLines.forEach((item,_pi)=>{
-      const shouldTts=item.doTts||false
-
-      // 角色回复：判断是否被拉黑！
-      const isBlocked = !!c.isBlocked
-      // 心声挂在最后一条普通文本消息上（不挂在红包/转账/礼物等特殊卡片上）
-      const isLastItem = _pi === processedLines.length - 1
-      const _msgObj=assistantMessageFromOutput(item,{c,timeStr,thoughts,isLast:isLastItem,replyTurnId,replyAdvance:!pending.length,isFailed:isBlocked});
-      newArr.push(_msgObj)
-
-      // 线上可以直接追加普通气泡；
-      // 线下必须等完整消息保存后重新渲染，才能拆分旁白和对话
-      // 不再动态追加，统一用 render('chat') 渲染
-
-
-
-      const ttsText=shouldTts?chatTtsText(_msgObj,c,_msgObj.mode==='offline'):''
-      if(shouldTts&&chatAutoVoiceEnabled()&&!c.isBlocked&&ttsApi.key&&ttsText){
-         const epoch=chatAutoAudioEpoch
-         const canPlay=()=>epoch===chatAutoAudioEpoch&&chatAutoVoiceEnabled()&&!c.isBlocked
-         _msgObj._memoryId ||= uid()
-         ;(async()=>{
-          if(ttsText.length>10000){showToast('语音文本过长，请手动分段播放');return}
-          for(const segment of splitTtsText(ttsText)){
-           if(!canPlay())return
-           const url=await genTTS(segment,c.voiceId?{voice:c.voiceId,voiceId:c.voiceId}:null)
-            if(!url) return
-            if(!canPlay()||!_msgObj._memoryId){URL.revokeObjectURL(url);return}
-           const current=getMsgs(targetCharId)
-           const saved=current.find(m=>m._memoryId===_msgObj._memoryId)
-           if(!saved){URL.revokeObjectURL(url);return}
-             playTtsUrl(url,CHAT_AUTO_AUDIO_OWNER,canPlay)
-          }
-           const current=getMsgs(targetCharId)
-           const saved=current.find(m=>m._memoryId===_msgObj._memoryId)
-           if(!saved||!canPlay())return
-            saved.text='[语音] '+ttsText
-           saveMsgs(targetCharId,current)
-          if(document.getElementById('_msglist')&&activeCharId===targetCharId) render('chat')
-        })()
-      }
-      
-      // 【核心修复2】：判断用户目前是不是还在这个角色的聊天页里
-      const isCurrentPage = (document.getElementById('_msglist') && activeCharId === targetCharId)
-      // 如果退出了，给这条消息打上 read: false 标记，方便出小红点
-      newArr[newArr.length - 1].read = isCurrentPage 
+    if(typing.parentElement) typing.remove()
+    const committed=commitChatReply({
+      c,targetCharId,pendingTokens,pendingLength:pending.length,aiRes,reply,thoughts,
+      onCommitted(){replyCommitted=true}
     })
-    
-    const turnReplies=newArr.slice(firstReplyIndex)
-    recordChatState(c,turnReplies.at(-1),aiRes.state)
-    rememberChatTurn(c,turnUsers,turnReplies,aiRes.memoryFacts)
-
-    // 换头像已改为AI根据性格自主决定，不再随机触发
-
-    if(aiRes.cardHtml){
-      newArr.push({
-        from:'c',replyTurnId,replyAdvance:!pending.length,
-        text:aiRes.cardHtml,
-        time:timeStr,
-        mode:'offline',
-        isCard:true,
-        _isCard:true
-      })
+    if(!committed.ok){
+      window._lastAIErr=committed.error
+      console.error('[聊天发送失败]',committed.error)
+      return
     }
- saveMsgs(targetCharId, newArr)
- replyCommitted=true
- if(request.active)store.del(_chatDraftKey(targetCharId))
-    autoSummarizeMemory(targetCharId);
-
-    // === 角色点歌：异步搜索并自动播放 ===
-    const _djItems=newArr.slice(firstReplyIndex).filter(m=>m._needMusicSearch)
-    if(_djItems.length){
-      ;(async()=>{
-        for(const dm of _djItems){
-          const kw=dm._needMusicSearch
-          try{
-            const results=await _itunesSearch(kw.replace(/[-—~～]/g,' '),10)
-            if(results.length){
-              const parts=kw.split(/[-—~～]/).map(s=>s.trim())
-              const norm=s=>String(s||'').toLowerCase().replace(/[\s\p{P}]/gu,'')
-              const s=results.find(s=>norm(s.title)===norm(parts[0])&&(!parts[1]||norm(s.artist).includes(norm(parts[1]))))
-              if(!s){showToast('未找到匹配歌曲：'+kw);continue}
-              let playUrl='',playTitle=s.title,playArtist=s.artist
-              if(_userMusicApi()){
-                const full=await _userSearch(s.title+' '+s.artist,1)
-                if(full&&full.url){playUrl=full.url;playTitle=full.title||s.title;playArtist=full.artist||s.artist}
-              }
-              if(!playUrl) playUrl=s.url
-              if(playUrl){
-                let idx=musicList.findIndex(m=>m.title===playTitle&&m.artist===playArtist)
-                if(idx<0){
-                  musicList.push({id:uid(),title:playTitle,artist:playArtist,audioId:'',url:playUrl,cover:s.cover||'',addTime:new Date().toLocaleString()})
-                  saveMusicList()
-                  idx=musicList.length-1
-                }
-                // 回写musicCard数据到消息
-                const _dArr=getMsgs(targetCharId)
-                const _di=_dArr.findIndex(m=>m._needMusicSearch===kw&&m.time===dm.time)
-                if(_di>=0){
-                  _dArr[_di].musicCard={title:playTitle,artist:playArtist,cover:s.cover||'',url:playUrl}
-                  _dArr[_di].text=`[音乐] ${playTitle} - ${playArtist}`
-                  delete _dArr[_di]._needMusicSearch
-                  saveMsgs(targetCharId,_dArr)
-                  if(chatAutoVoiceEnabled()&&!c.isBlocked&&activeCharId===targetCharId)playMusicAt(idx,true)
-                  if(document.getElementById('_msglist')&&activeCharId===targetCharId){window._chatForceBottom=true;render('chat')}
-                }
-                showToast(`${c.name}点了一首「${playTitle}」`)
-              }
-            }
-          }catch(e){console.log('点歌搜索失败:',e)}
-        }
-      })()
-    }
-
-// === 撤回延迟处理 ===
-const _recallItems=newArr.filter(m=>m._recallAfter&&m.from==='c')
-if(_recallItems.length){
-  setTimeout(()=>{
-    const _rArr=getMsgs(targetCharId)
-    let changed=false
-    _recallItems.forEach(ri=>{
-      const fi=_rArr.findIndex(m=>m._recallAfter&&m.text===ri.text&&m.from==='c')
-      if(fi>=0){
-        _rArr[fi].text='对方撤回了一条消息'
-        _rArr[fi]._recalled=true
-        delete _rArr[fi]._recallAfter
-        changed=true
-      }
-    })
-    if(changed){
-      saveMsgs(targetCharId,_rArr)
-      if(document.getElementById('_msglist')&&activeCharId===targetCharId){
-        window._chatForceBottom=true;render('chat')
-      }
-    }
-  },2000+Math.random()*3000)
-}
+    const newArr=committed.messages
+    const firstReplyIndex=committed.firstReplyIndex
+    const processedLines=committed.processedLines
+    if(request.active)store.del(_chatDraftKey(targetCharId))
 
 request.finish()
 
@@ -23452,7 +24445,7 @@ Q: 数据怎么备份？ → 设置 → 数据管理 → 导出全部数据
       return {text:`已准备马甲「${name}」的资料预览，等待用户确认后创建并切换`,proposalId:checked.proposal.id}
     }
   }
-  function _asRunTool(name,args){
+function _asRunTool(name,args){
     try{
       const fn=_asTools[name]
       if(!fn)return {ok:false,msg:'没有这个工具：'+name}
@@ -23461,8 +24454,14 @@ Q: 数据怎么备份？ → 设置 → 数据管理 → 导出全部数据
       const r=fn(a||{})||{}
       if(r.err)return {ok:false,msg:r.err}
       return {ok:true,msg:r.text||'',chip:r.chip||'',proposalId:r.proposalId||''}
-    }catch(e){return {ok:false,msg:String(e&&e.message||e)}}
-  }
+  }catch(e){return {ok:false,msg:String(e&&e.message||e)}}
+}
+async function _asRunToolAsync(name,args){
+  const local=_asTools[name]
+  if(local)return _asRunTool(name,args)
+  const outcome=await _mcpExecuteToolCall({owner:ASSISTANT_MCP_OWNER,schemaName:name,args})
+  return {ok:outcome.ok===true,msg:outcome.ok?(outcome.content||'已完成'):(outcome.message||'MCP 工具调用失败'),mcp:true,code:outcome.code||''}
+}
   // 从 pos 处扫描一个完整 JSON 对象，返回结束下标（不含）；失败返回 -1
   function _asScanJsonEnd(s,pos){
     let depth=0,inStr=false,esc=false
@@ -23615,13 +24614,12 @@ Q: 数据怎么备份？ → 设置 → 数据管理 → 导出全部数据
     store.set('_assistantMsgs',asMsgs)
 
     const api=apiList.find(a=>a.id===activeApiId)
-    if(!api){
+  if(!api){
       asMsgs.push({from:'a',text:'呐，你还没配置API呢，去设置里添加一个就好啦'})
       store.set('_assistantMsgs',asMsgs)
       render('assistant')
       return
     }
-
     const _thinkDiv=ce('div')
     _thinkDiv.style.cssText='display:flex;margin-bottom:10px;justify-content:flex-start;animation:fadeIn .2s'
     _thinkDiv.innerHTML=`<img src="${AS_IMG}" alt="" style="width:30px;height:30px;border-radius:50%;object-fit:cover;flex-shrink:0;margin-right:8px;box-shadow:0 1px 4px rgba(232,160,180,.25)"><div style="padding:11px 15px;border-radius:4px 18px 18px 18px;background:${n?'rgba(255,255,255,.08)':'rgba(255,255,255,.85)'};font-size:12px;color:${tc2};box-shadow:0 1px 6px rgba(0,0,0,.04)">花枝思考中<span style="animation:typing 1.2s infinite">...</span></div>`
@@ -23634,7 +24632,14 @@ Q: 数据怎么备份？ → 设置 → 数据管理 → 导出全部数据
       let finalText='',chips=[],nativeOK=true,nudged=false,pendingPersonaProposalIds=[]
       const _looksAction=t=>/(建|创建|新建|生成|加个|加一个|写个|写一个|做个|做一个|改一下|改成|设置|绑定|挂上|卸下|删掉|导入|捏)/.test(''+(t||''))
       for(let round=0;round<4;round++){
-        const r=await callLLM({system:_asSysPrompt,messages:msgs,maxTokens:2000,temperature:0.7,tools:nativeOK?_asToolDefs:null,toolChoice:'auto'})
+      const mcpDevs=_mcpToolsEnabledForOwner(ASSISTANT_MCP_OWNER)
+        ? globalThis.OtomeMcpTools.toolDefinitionsForOwner(ASSISTANT_MCP_OWNER,_mcpToolCatalog,_mcpToolSettings).map(def=>({
+            ...def,
+            function:{...def.function,description:(def.function.description||'')+'\n[外部 MCP 服务：'+def.serverId+'；调用前需按本地审批设置确认]'}
+          }))
+        : []
+      const allToolDefs=[..._asToolDefs,...mcpDevs]
+      const r=await callLLM({system:_asSysPrompt,messages:msgs,maxTokens:2000,temperature:0.7,tools:nativeOK?allToolDefs:null,toolChoice:'auto'})
         if(!r.ok){
           // 有些中转站不支持 tools，自动退回文本协议
           if(nativeOK){
@@ -23659,12 +24664,13 @@ Q: 数据怎么备份？ → 设置 → 数据管理 → 导出全部数据
           finalText=clean;break
         }
         const notes=[]
-        calls.slice(0,3).forEach(call=>{
-          const res=_asRunTool(call.name,call.args)
+        const selectedCalls=calls.slice(0,3)
+        for(const call of selectedCalls){
+          const res=await _asRunToolAsync(call.name,call.args)
           notes.push((res.ok?'成功：':'失败：')+call.name+' → '+res.msg)
           if(res.ok&&res.chip)chips.push(res.chip)
           if(res.ok&&res.proposalId)pendingPersonaProposalIds.push(res.proposalId)
-        })
+        }
         if(nativeCalls.length){
           msgs.push({role:'assistant',content:clean||'',tool_calls:nativeCalls.map(c=>({id:c.id,type:'function',function:{name:c.name,arguments:JSON.stringify(c.args||{})}}))})
           nativeCalls.forEach((c,i)=>{msgs.push({role:'tool',tool_call_id:c.id,content:notes[i]||'已完成'})})
@@ -23918,14 +24924,71 @@ pages.settings=()=>{
     </div>
   </label>
 </div>
-<div class="card">
-  <div class="card-t">数据管理</div>
+  <div class="card">
+    <div class="card-t">数据管理</div>
       <div class="btn-main" id="_savemgr" style="margin-bottom:8px">存档管理（多存档 / 切换 / 复制）</div>
       <div class="btn-sub" id="_expall">导出全部数据</div>
       <div class="btn-sub" id="_impall" style="margin-top:8px">导入数据</div>
       <div class="btn-sub" id="_clearimgs" style="margin-top:8px">清空生图记录</div>
       <div class="btn-sub" id="_clearmap" style="margin-top:8px">清空地图剧情缓存</div>
       <div class="btn-sub" id="_clearbackup" style="margin-top:8px;color:#c47a7a">🚑 清空自动备份（卡死时点这里）</div>
+    </div>
+    <div class="card" id="_bridgeCard">
+      <div class="card-t">MCP 与微信桥接</div>
+      <div style="font-size:11px;color:var(--ink-l);line-height:1.8;margin-bottom:10px">连接你自己部署的桥接服务。关闭或连接失败时，普通聊天、角色和记忆仍可正常使用。</div>
+      <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:0 0 10px">
+        <input type="checkbox" id="_bridge_enabled" ${bridgeConfig.enabled?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
+        <div style="flex:1">
+          <div style="font-size:13px;color:var(--ink)">启用桥接连接</div>
+          <div style="font-size:10px;color:var(--ink-l);margin-top:2px">保存并验证后才会标记为已连接</div>
+        </div>
+      </label>
+      <div style="margin-bottom:8px">
+        <div style="font-size:11px;color:var(--ink-l);margin-bottom:3px">桥接地址</div>
+        <input class="inp" id="_bridge_base" value="${escHtml(bridgeConfig.baseUrl)}" placeholder="http://127.0.0.1:8787" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.7);border:1px solid rgba(232,160,180,.15)">
+      </div>
+      <div style="margin-bottom:10px">
+        <div style="font-size:11px;color:var(--ink-l);margin-bottom:3px">客户端访问令牌</div>
+        <input class="inp" id="_bridge_token" type="password" value="${escHtml(bridgeConfig.clientToken)}" placeholder="粘贴桥接服务生成的客户端令牌" autocomplete="off" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.7);border:1px solid rgba(232,160,180,.15)">
+        <div style="font-size:10px;color:var(--ink-l);margin-top:4px">已保存：${escHtml(globalThis.OtomeBridgeClient.maskToken(bridgeConfig.clientToken))}</div>
+      </div>
+      <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:8px 0;border-top:1px solid rgba(232,160,180,.08)">
+        <input type="checkbox" id="_bridge_mcp" ${bridgeConfig.mcpEnabled?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
+        <div style="flex:1"><div style="font-size:12px;color:var(--ink)">外部 MCP 工具</div><div style="font-size:10px;color:var(--ink-l)">让角色或助手调用桥接服务配置的 MCP 工具</div></div>
+      </label>
+      <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:8px 0">
+        <input type="checkbox" id="_bridge_role_mcp" ${bridgeConfig.roleMcpEnabled?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
+        <div style="flex:1"><div style="font-size:12px;color:var(--ink)">角色 MCP 访问</div><div style="font-size:10px;color:var(--ink-l)">允许外部 MCP 客户端读取本机角色</div></div>
+      </label>
+      <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:0 0 8px">
+        <input type="checkbox" id="_bridge_role_write" ${bridgeConfig.roleMcpWriteEnabled?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
+        <div style="flex:1"><div style="font-size:12px;color:var(--ink)">允许角色 MCP 写入</div><div style="font-size:10px;color:var(--ink-l)">需在角色 MCP 访问开启后单独确认</div></div>
+      </label>
+      <label style="display:flex;align-items:center;gap:10px;cursor:pointer;padding:8px 0;border-top:1px solid rgba(232,160,180,.08)">
+        <input type="checkbox" id="_bridge_wechat" ${bridgeConfig.wechatEnabled?'checked':''} style="accent-color:var(--rose);width:18px;height:18px">
+        <div style="flex:1"><div style="font-size:12px;color:var(--ink)">微信客服</div><div style="font-size:10px;color:var(--ink-l)">接收私聊并回复到绑定的微信客服会话</div></div>
+      </label>
+      <div style="margin-bottom:10px">
+        <div style="font-size:11px;color:var(--ink-l);margin-bottom:3px">微信客服账号 ID（openKfId）</div>
+        <input class="inp" id="_bridge_openkf" value="${escHtml(bridgeConfig.openKfId)}" placeholder="填写后启用该微信客服账号" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.7);border:1px solid rgba(232,160,180,.15)">
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="btn-main" id="_bridge_save" style="flex:1;margin:0;padding:9px;font-size:12px">保存并测试连接</div>
+        <div class="btn-sub" id="_bridge_refresh" style="margin:0;padding:9px 12px;font-size:12px">刷新状态</div>
+      </div>
+      <div id="_bridge_status" role="status" style="font-size:11px;color:var(--ink-l);line-height:1.8;margin-top:10px;white-space:pre-line">${escHtml(_bridgeStatusText())}</div>
+      <div id="_bridge_failed_items" aria-live="polite" style="margin-top:7px">${_bridgeFailedItemsHtml()}</div>
+      <div id="_bridge_bindings_section" style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(232,160,180,.12)">
+        <div style="font-size:12px;color:var(--ink);font-weight:500;margin-bottom:6px">微信绑定</div>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+          <select id="_bridge_binding_role" class="inp" style="flex:1;min-width:0;padding:8px 10px;border-radius:10px;font-size:12px">${_bridgeBindingRoleOptionsHtml()}</select>
+          <button class="btn-main" id="_bridge_binding_create" type="button" style="margin:0;padding:8px 11px;font-size:12px">生成绑定码</button>
+        </div>
+        <div id="_bridge_binding_code">${_bridgeBindingCodeHtml()}</div>
+        <div id="_bridge_bindings" style="margin-top:8px">${_bridgeBindingsListHtml()}</div>
+      </div>
+      <div class="mcp-tool-list-host" data-owner="${escHtml(ASSISTANT_MCP_OWNER)}" style="margin-top:12px"></div>
+      <div class="mcp-tool-list-host" data-owner="${escHtml(_mcpOwnerForCharacter(C()))}" data-char-id="${escHtml(activeCharId)}" style="margin-top:12px"></div>
     </div>
     <div class="card">
       <div class="card-t">说明</div>
@@ -24058,6 +25121,86 @@ $('#_savemgr').onclick=()=>openSaveManager()
 $('#_expall').onclick=()=>exportAllData()
 $('#_impall').onclick=()=>importAllData()
 $('#_clearimgs').onclick=()=>{if(!confirm('清空所有生图记录？'))return;store.set('generatedImages',[]);alert('已清空')}
+
+  const bridgeStatus=()=>$('#_bridge_status')
+  const readBridgeForm=()=>({
+    enabled:$('#_bridge_enabled')?.checked===true,
+    baseUrl:$('#_bridge_base')?.value||'',
+    clientToken:$('#_bridge_token')?.value||'',
+    protocolVersion:bridgeConfig.protocolVersion||1,
+    mcpEnabled:$('#_bridge_mcp')?.checked===true,
+    roleMcpEnabled:$('#_bridge_role_mcp')?.checked===true,
+    roleMcpWriteEnabled:$('#_bridge_role_mcp')?.checked===true&&$('#_bridge_role_write')?.checked===true,
+    wechatEnabled:$('#_bridge_wechat')?.checked===true,
+    openKfId:$('#_bridge_openkf')?.value||''
+  })
+  const setBridgeStatus=text=>{const el=bridgeStatus();if(el)el.textContent=text}
+  const bindMcpToolLists=()=>{
+    _renderMcpToolLists()
+    body.querySelectorAll('._mcp_tool_toggle').forEach(el=>el.onchange=async()=>{
+      const owner=el.dataset.owner,name=el.dataset.tool,entry=_mcpToolSettings.entry(owner,{qualifiedName:name})
+      if(el.checked){
+        const proposed={...entry,enabled:true,selected:true,disclosed:entry.disclosed}
+        if(!await _confirmMcpDisclosure(owner,proposed)){el.checked=false;return}
+        _mcpToolSettings.set(owner,name,{enabled:true,disclosed:true})
+      }else{
+        _mcpToolSettings.set(owner,name,{enabled:false})
+      }
+      _renderMcpToolLists();bindMcpToolLists()
+    })
+    body.querySelectorAll('._mcp_tool_mode').forEach(el=>el.onchange=()=>{
+      _mcpToolSettings.set(el.dataset.owner,el.dataset.tool,{approvalMode:el.value})
+      _renderMcpToolLists();bindMcpToolLists()
+    })
+  }
+  bindMcpToolLists()
+  void _refreshMcpToolCatalogFromView(false).then(()=>{_renderMcpToolLists();bindMcpToolLists()})
+  _bindBridgeBindingControls()
+  void _refreshBridgeBindingsFromView()
+  if($('#_bridge_role_write'))$('#_bridge_role_write').disabled=!bridgeConfig.roleMcpEnabled
+  if($('#_bridge_mcp')&&!$('#_bridge_mcp').checked)body.querySelectorAll('._mcp_tool_toggle,._mcp_tool_mode').forEach(el=>{el.disabled=true})
+  if($('#_bridge_mcp'))$('#_bridge_mcp').onchange=function(){
+    body.querySelectorAll('._mcp_tool_toggle,._mcp_tool_mode').forEach(el=>{el.disabled=!this.checked})
+  }
+  if($('#_bridge_role_mcp'))$('#_bridge_role_mcp').onchange=function(){
+    if($('#_bridge_role_write'))$('#_bridge_role_write').disabled=!this.checked
+    if(!this.checked&&$('#_bridge_role_write'))$('#_bridge_role_write').checked=false
+  }
+  if($('#_bridge_save')) $('#_bridge_save').onclick=async()=>{
+    const button=$('#_bridge_save');let next
+    try{
+      next=globalThis.OtomeBridgeClient.normalizeBridgeConfig(readBridgeForm())
+      next.baseUrl=globalThis.OtomeBridgeClient.normalizeBaseUrl(next.baseUrl)
+    }catch(e){setBridgeStatus('连接失败：'+e.message);return}
+    if(next.enabled&&(!next.baseUrl||!next.clientToken)){setBridgeStatus('连接失败：请填写桥接地址和客户端访问令牌');return}
+    button.disabled=true;setBridgeStatus('正在验证桥接地址、协议版本和客户端令牌…')
+    try{
+      if(next.enabled)await globalThis.OtomeBridgeClient.testConnection(next)
+      bridgeConfig=saveBridgeConfig(next)
+      _restartPageBridgeRuntime(bridgeConfig)
+      await _refreshMcpToolCatalogFromView(true)
+      _renderMcpToolLists();bindMcpToolLists()
+      await _refreshBridgeBindingsFromView()
+      setBridgeStatus(_bridgeStatusText(next.enabled?'状态：已保存并验证':'状态：已保存'))
+      showToast(next.enabled?'桥接连接成功':'桥接配置已保存')
+    }catch(e){
+      bridgeConfig=saveBridgeConfig(next)
+      _restartPageBridgeRuntime(bridgeConfig)
+      setBridgeStatus('连接失败：'+globalThis.OtomeBridgeClient.describeBridgeError(e))
+    }finally{button.disabled=false}
+  }
+  if($('#_bridge_refresh')) $('#_bridge_refresh').onclick=async()=>{
+    if(!bridgeConfig.enabled||!bridgeConfig.baseUrl||!bridgeConfig.clientToken){setBridgeStatus('状态：桥接未启用或尚未保存连接信息');return}
+    setBridgeStatus('正在刷新桥接状态…')
+    try{
+      if(!_bridgeRuntime)_restartPageBridgeRuntime(bridgeConfig)
+      await _bridgeRuntime.refresh()
+      await _refreshMcpToolCatalogFromView(true)
+      _renderMcpToolLists();bindMcpToolLists()
+      await _refreshBridgeBindingsFromView()
+      setBridgeStatus(_bridgeStatusText('状态：已连接'))
+    }catch(e){setBridgeStatus('连接失败：'+globalThis.OtomeBridgeClient.describeBridgeError(e))}
+  }
 
 
 
@@ -31722,13 +32865,21 @@ function refreshAllCharRelations(){
 async function exportAllData(){
   try {
     const data={};
+    const bridgeSnapshot=typeof bridgeConfig!=='undefined'?bridgeConfig:((store.cache&&store.cache.bridge)||null);
     // 1. 收集 store.cache 数据
     Object.keys(store.cache).forEach(k=>{
       if(k === '_autoBackups' || k.endsWith('::_autoBackups')) return;
+      if(k === 'bridge') return;
       try{
         data['ot_'+k]=JSON.stringify(store.cache[k])
       }catch(e){}
     });
+    if(bridgeSnapshot){
+      try{ data['ot_bridge']=JSON.stringify(globalThis.OtomeBridgeClient.exportBridgeConfig(bridgeSnapshot)) }catch(e){}
+    }
+    if(typeof _mcpToolSettings!=='undefined'&&_mcpToolSettings&&typeof _mcpToolSettings.snapshot==='function'){
+      try{ data['ot_externalMcpToolSettings']=JSON.stringify(_mcpToolSettings.snapshot()) }catch(e){}
+    }
 
     // 1.5 显式确保关键全局配置一定被导出（防止内存变量与cache不同步）
     try{ data['ot_embApi']=JSON.stringify(embApi) }catch(e){}
@@ -31768,10 +32919,19 @@ async function exportAllData(){
       console.warn('导出本地图片库异常', ie);
     }
     
-    // 生成文件 Blob
-    const jsonStr = JSON.stringify(data);
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const blobUrl = URL.createObjectURL(blob);
+    // 生成文件 Blob；普通导出不含桥接令牌，显式勾选后才包含。
+    const buildBlob=includeBridgeCredentials=>{
+      const payload={...data};
+      if(bridgeSnapshot){
+        payload['ot_bridge']=JSON.stringify(globalThis.OtomeBridgeClient.exportBridgeConfig(
+          bridgeSnapshot,
+          includeBridgeCredentials?{categories:['credentials']}:null
+        ));
+      }
+      return new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    };
+    let blob=buildBlob(false);
+    let blobUrl = URL.createObjectURL(blob);
     const fileName = 'otome_backup_full_' + new Date().getTime() + '.json';
 
     const ua = navigator.userAgent.toLowerCase();
@@ -31794,7 +32954,22 @@ async function exportAllData(){
             存储到手机文件 (iOS推荐)
           </div>
         </div>
+        <label style="display:flex;align-items:flex-start;gap:10px;margin-top:14px;padding:12px;border-radius:14px;background:rgba(245,213,222,.22);font-size:11px;color:var(--ink-l);line-height:1.7">
+          <input type="checkbox" id="_ex_include_credentials" style="accent-color:var(--rose);width:18px;height:18px;flex:none;margin-top:1px">
+          <span>同时导出桥接客户端访问令牌。备份文件将可在其他设备连接当前桥接服务，请只保存到可信位置。普通导出不包含该令牌。</span>
+        </label>
       `;
+      const includeCredentials=mb.querySelector('#_ex_include_credentials');
+      if(includeCredentials&&typeof includeCredentials.addEventListener==='function'){
+        includeCredentials.addEventListener('change',()=>{
+          const nextBlob=buildBlob(includeCredentials.checked);
+          const nextUrl=URL.createObjectURL(nextBlob);
+          try{URL.revokeObjectURL(blobUrl)}catch(e){}
+          blob=nextBlob;blobUrl=nextUrl;
+          const direct=mb.querySelector('#_ex_direct_dl');
+          if(direct)direct.href=blobUrl;
+        });
+      }
 
       if (window.otomeNativeShareFile || navigator.canShare) {
         const shareBtn = mb.querySelector('#_ex_share');
@@ -31855,7 +33030,14 @@ function importAllData(){
           const realKey=k.replace('ot_','');
           try{
             const val=JSON.parse(data[k]);
-            if(realKey==='charList'||/^slot_.+::charList$/.test(realKey)) stripLegacyCharacterAffection(val);
+        if(realKey==='charList'||/^slot_.+::charList$/.test(realKey)) stripLegacyCharacterAffection(val);
+            if(realKey==='bridge'&&val&&typeof val==='object'){
+              const currentBridge=typeof bridgeConfig!=='undefined'?bridgeConfig:((store.cache&&store.cache.bridge)||{});
+              val=globalThis.OtomeBridgeClient.mergeImportedBridgeConfig(currentBridge,val);
+            }
+            if(realKey==='externalMcpToolSettings'&&globalThis.OtomeMcpTools&&typeof globalThis.OtomeMcpTools.normalizeToolSettingsFromExport==='function'){
+              val=globalThis.OtomeMcpTools.normalizeToolSettingsFromExport(val);
+            }
             store.cache[realKey]=val;
             await dataDB.set(realKey,val);
             c++;
@@ -38588,6 +39770,7 @@ async function bootstrap() {
   embApi=store.get('embApi',embApi)
   ttsApi=store.get('ttsApi',ttsApi)
   memApi=store.get('memApi',memApi)
+  bridgeConfig=globalThis.OtomeBridgeClient.normalizeBridgeConfig(store.get('bridge',bridgeConfig))
   // ✅ 修复后（与顶部初始化保持一致）
 charList=loadCharList()
 activeCharId=store.get('activeCharId','c1')
@@ -38666,6 +39849,7 @@ globalMemory=store.get('globalMemory',{})
   if(_openChat){activeCharId=_openChatId;saveCharList()}
   render(_openChat?'chat':'home');
   _appBootstrapReady=true
+  _startPageBridgeRuntime(bridgeConfig)
   window._skipPageAnim = false;
 
   // ④ 首页绘制完毕，立即淡出开机画面
@@ -38694,6 +39878,7 @@ function registerServiceWorker(){
 }
 
 registerServiceWorker()
+window.addEventListener('pagehide',()=>_stopPageBridgeRuntime())
 bootstrap().then(()=>{
   try{localStorage.removeItem('__crash_count__')}catch(e){}
 });

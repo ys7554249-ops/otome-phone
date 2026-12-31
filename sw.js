@@ -1,5 +1,5 @@
 // Release 20261218-full-status-bar; keep user storage and notification behavior.
-const STATIC_CACHE = 'otome-phone-static-20261218-full-status-bar';
+const STATIC_CACHE = 'otome-phone-static-20261231-bridge-diagnostics';
 
 function isCacheableStatic(request) {
   const url = new URL(request.url);
