@@ -9,7 +9,7 @@ function setup() {
   const timers = [], image = {}, modal = { innerHTML: '', querySelector: () => ({}) };
   let opened = false;
   const ctx = vm.createContext({
-    charList: [{ id: 'c', gender: '女', refStrength: 0.55 }],
+    charList: [{ id: 'c', name: '夏以昼', gender: '女', refStrength: 0.55 }],
     imgApi: { provider: 'openai' }, charRef: () => 'identity.png', personaRef: () => 'persona.png',
     uid: () => 'test', escHtml: s => String(s).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
     setTimeout: fn => timers.push(fn), document: { getElementById: () => image },
@@ -29,23 +29,35 @@ test('scene photos have zero references and no injected face/gender tags', () =>
 });
 test('person descriptions and empty descriptions use identity references', () => {
   const { ctx } = setup();
-  for (const desc of ['自拍', '我坐在桌前自拍', '半身照', '全身照', '我坐在桌前', '我站在窗边', '我穿着毛衣', '我靠在沙发上', '我躺在床上', '我的照片', '男人在看书', '女人在喝茶', '男生', '女生', '脸庞', '眼眸', '面容', 'selfie', 'self-portrait', 'portrait', 'full body', '', '[图片]']) {
+  for (const desc of ['自拍', '我坐在桌前自拍', '半身照', '全身照', '我坐在桌前', '我站在窗边', '我穿着毛衣', '我靠在沙发上', '我躺在床上', '我的照片', '男人在看书', '女人在喝茶', '男生', '女生', '脸庞', '眼眸', '面容', 'selfie', 'self-portrait', 'portrait', 'full body', '夏以昼站在窗边', '夜色里的背影', '', '[图片]']) {
     const photo = ctx.chatPhotoRequest(desc, 'c');
     assert.deepEqual(Array.from(photo.opts.refs), ['identity.png']);
     assert.match(photo.prompt, /1girl/);
-  assert.match(photo.prompt, /Use reference images only for character identity/);
+    assert.match(photo.prompt, /Use the reference image as authoritative for character identity/);
+    assert.match(photo.prompt, /Keep the reference outfit unless the scene text explicitly requests a clothing change/);
+    assert.match(photo.prompt, /Do not invent conflicting facial features, hairstyle, clothing, accessories or a different art style/);
     assert.match(photo.prompt, /Do not copy the reference background/);
-  assert.match(photo.prompt, /screen, frame or inset/);
+    assert.match(photo.prompt, /screen, frame or inset/);
   }
 });
 test('character photos preserve the reference medium without forcing photorealism', () => {
   const { ctx } = setup();
   const photo = ctx.chatPhotoRequest('宿舍里的自拍', 'c', { subject: 'character', prompt: 'black suit, short black hair' });
   assert.match(photo.prompt, /preserve the visual style and rendering medium of the reference image/);
-  assert.match(photo.prompt, /reference image is authoritative for character identity and rendering style/);
+  assert.match(photo.prompt, /reference image as authoritative for character identity, facial appearance, hairstyle, hair color, eye color, apparent age, outfit, accessories and rendering style/);
   assert.match(photo.prompt, /do not turn an illustrated or CG character into a photorealistic human/);
   assert.doesNotMatch(photo.prompt, /realistic photography/);
   assert.doesNotMatch(photo.prompt, /single natural candid photo/);
+  assert.match(photo.prompt, /single cohesive image/);
+});
+test('characters without a reference get no reference instructions or refs', () => {
+  const { ctx } = setup();
+  ctx.charRef = () => '';
+  const photo = ctx.chatPhotoRequest('自拍', 'c', { subject: 'character' });
+  assert.equal(photo.opts.refs.length, 0);
+  assert.doesNotMatch(photo.prompt, /reference image/);
+  assert.match(photo.prompt, /realistic photography/);
+  assert.match(photo.prompt, /single natural candid photo/);
 });
 test('structured subject controls references and old random scene prompts discard portrait tags', () => {
   const { ctx } = setup();
@@ -54,6 +66,41 @@ test('structured subject controls references and old random scene prompts discar
   assert.equal(ctx.chatPhotoRequest('双人合照', 'c', { hasCharacter: true, includePersona: true }).opts.refs.length, 2);
   assert.doesNotMatch(ctx.chatPhotoRequest('桌面', 'c', { prompt: '1boy, detailed face' }).prompt, /1boy|detailed face/);
 });
+test('smart prompts keep the bound reference authoritative instead of forcing photorealism', async () => {
+  const smartSource = html.slice(html.indexOf('async function genSmartImagePrompt('), html.indexOf('// 一键智能生图'));
+  const setupPrompt = ({ hasRef = true, reply } = {}) => {
+    const calls = [];
+    const char = { id: 'c', name: '夏以昼', gender: '男', refImg: hasRef ? 'identity.png' : '', refStrength: 0.55 };
+    const ctx = vm.createContext({
+      imgApi: { provider: 'openai' }, activeCharId: 'c', charList: [char], worldBooks: [],
+      C: () => char, P: () => ({ name: '我' }), charRef: () => hasRef ? 'identity.png' : '',
+      getApi: () => ({ key: 'mock-only' }), getMsgs: () => [{ from: 'c', text: '晚上好' }],
+      getMemoryPromptText: () => '', askAIJson: async (...args) => { calls.push(args); return reply ? structuredClone(reply) : null; },
+    });
+    vm.runInContext(smartSource, ctx);
+    return { ctx, calls };
+  };
+
+  const withRefReply = { prompt: 'realistic photography, natural skin texture, realistic lighting, anime, moody dorm room', negative: 'low quality', subject: 'character', hasCharacter: true };
+  const withRef = setupPrompt({ reply: withRefReply });
+  const result = await withRef.ctx.genSmartImagePrompt('c');
+  const instruction = withRef.calls[0][1];
+  assert.match(instruction, /【参考图角色模式】/);
+  assert.match(instruction, /参考图：已绑定角色参考图/);
+  assert.match(instruction, /角色长相、发型、发色、瞳色、年龄感、体型、服装和配饰以参考图为准/);
+  assert.doesNotMatch(instruction, /【真人写实模式】/);
+  assert.doesNotMatch(instruction, /使用真实摄影风格/);
+  assert.doesNotMatch(result.prompt, /realistic photography|natural skin texture|realistic lighting|anime/i);
+  assert.match(result.prompt, /moody dorm room/);
+
+  const withoutRefReply = { prompt: 'realistic photography, natural skin texture, dorm room', negative: '', subject: 'character', hasCharacter: true };
+  const withoutRef = setupPrompt({ hasRef: false, reply: withoutRefReply });
+  const plainResult = await withoutRef.ctx.genSmartImagePrompt('c');
+  assert.match(withoutRef.calls[0][1], /【真人写实模式】/);
+  assert.match(withoutRef.calls[0][1], /使用真实摄影风格/);
+  assert.equal(plainResult.prompt, withoutRefReply.prompt);
+});
+
 test('actual photos retain alt metadata, omit visible caption and open full image', async () => {
   const { ctx, timers, image, modal, opened } = setup();
   const message = { text: '[图片] 桌面描述', image: 'img_saved' };

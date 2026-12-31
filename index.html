@@ -7749,6 +7749,10 @@ async function genImage(prompt,opts){
   const run=async()=>{
   if(!imgApi.key)throw new Error('请先配置生图 API Key')
   const wanted=refListOf(opts)
+  const modelName=String(imgApi.model||'').trim()
+  if(imgApi.provider!=='novelai'&&wanted.length&&/^dall-e-3(?:$|[-:])/i.test(modelName)){
+    throw new Error('当前生图模型 '+modelName+' 不支持参考图，请在设置中改用支持图片编辑的模型（如 gpt-image-1）')
+  }
   const refs=[]
   for(const rid of wanted){
     try{
@@ -8374,11 +8378,13 @@ function refListOf(opts){
 // Chat photos use identity references only when the character is in the shot.
 function chatPhotoRequest(desc,charId,structured={}){
   const text=(desc||'').replace(/^\[图片\]\s*/,'').trim()
-  const explicitPerson=/自拍|角色出镜|本人出镜|近照|人像|半身|全身|合照|穿搭|我(?:的照片|坐|站|穿|靠|躺)|男人|女人|男生|女生|脸庞|眼眸|面容|\bselfie\b|\b(?:self[ -]?)?portrait\b|\bfull body\b/i.test(text)
-  const negatedPerson=/不(?:要|是)?自拍|非自拍|没有人物|无人(?:物)?|纯场景|\bno people\b|\bwithout people\b/i.test(text)
-  const hasCharacter=structured.subject==='character'?true:structured.subject==='scene'?false:
-    typeof structured.hasCharacter==='boolean'?structured.hasCharacter:!negatedPerson&&(!text||explicitPerson)
   const c=charList.find(x=>x.id===charId)||{}
+  const cName=String(c.name||'').trim()
+  const explicitPerson=/自拍|角色出镜|本人出镜|近照|人像|半身|全身|合照|穿搭|背影|侧脸|正脸|身影|穿着|少年|少女|青年|男子|女子|女孩|男孩|我(?:的照片|坐|站|穿|靠|躺)|男人|女人|男生|女生|脸庞|眼眸|面容|\bselfie\b|\b(?:self[ -]?)?portrait\b|\bfull body\b|\b(?:person|character|figure|woman|man|girl|boy)\b|\bwearing\b|\boutfit\b/i.test(text)
+  const negatedPerson=/不(?:要|是)?自拍|非自拍|没有人物|无人(?:物)?|纯场景|\bno people\b|\bwithout people\b/i.test(text)
+  const mentionsName=Boolean(cName&&text.includes(cName))
+  const hasCharacter=structured.subject==='character'?true:structured.subject==='scene'?false:
+    typeof structured.hasCharacter==='boolean'?structured.hasCharacter:!negatedPerson&&(!text||explicitPerson||mentionsName)
   const profile=c.gender||c.personality||''
   const gender=/女|female/i.test(profile)?'1girl':/男|\bmale\b/i.test(profile)?'1boy':'1person'
   const hasIdentityRef=hasCharacter&&Boolean(charRef(charId))
@@ -8388,8 +8394,8 @@ function chatPhotoRequest(desc,charId,structured={}){
     ? structured.prompt : (text||'自拍')
   const refs=hasCharacter?[charRef(charId)]:[]
   if(hasCharacter&&structured.includePersona===true)refs.push(personaRef())
-  const prompt=`${base}, ${content}, ${hasCharacter?gender+', natural pose':'no people, no portraits'}, ${hasIdentityRef?'single natural candid image':'single natural candid photo'}, no collage, no captions, no watermark`+
-    (hasCharacter?' . Use reference images only for character identity and facial appearance. The reference image is authoritative for character identity and rendering style. Preserve its visual medium, facial proportions, eye color, hairstyle and level of realism; do not turn an illustrated or CG character into a photorealistic human. Create a new setting and composition. Do not copy the reference background or display the reference image inside a screen, frame or inset.':'')
+  const prompt=`${base}, ${content}, ${hasCharacter?gender+', natural pose':'no people, no portraits'}, ${hasIdentityRef?'single cohesive image':'single natural candid photo'}, no collage, no captions, no watermark`+
+    (hasIdentityRef?' . Use the reference image as authoritative for character identity, facial appearance, hairstyle, hair color, eye color, apparent age, outfit, accessories and rendering style. Preserve its visual medium and level of realism; do not turn an illustrated or CG character into a photorealistic human. Keep the reference outfit unless the scene text explicitly requests a clothing change. Do not invent conflicting facial features, hairstyle, clothing, accessories or a different art style. Create a new setting, pose and composition from the scene text. Do not copy the reference background or display the reference image inside a screen, frame or inset.':'')
   return {prompt,opts:{refs:refs.filter(Boolean),strength:c.refStrength}}
 }
 
@@ -8590,9 +8596,11 @@ async function genSmartImagePrompt(charId){
   const api=getApi()
   if(!api||!api.key) return null
   const isNAI=imgApi.provider==='novelai'
-  const c=charList.find(x=>x.id===(charId||activeCharId))||C()
+  const targetCharId=charId||activeCharId
+  const c=charList.find(x=>x.id===targetCharId)||C()
   const pe=P()
-  const msgs=getMsgs(charId||activeCharId)
+  const hasRef=Boolean(charRef(targetCharId))
+  const msgs=getMsgs(targetCharId)
   const recent=msgs.slice(-15).map(m=>`${m.from==='u'?(pe.name||'用户'):c.name}：${m.text}`).join('\n')
   const mem=getMemoryPromptText(charId||activeCharId)
 const books=(c.worldBookIds||[]).map(id=>worldBooks.find(w=>w.id===id)).filter(Boolean)
@@ -8621,7 +8629,17 @@ books.forEach(b=>{
 - 如果是双人场景，明确写出1boy、1girl或2boys、2girls等正确人数标签
 - 不要加入中文、解释、句号或markdown格式
 - tag总数控制在25-40个之间`
-    : `【真人写实模式】
+    : hasRef
+      ? `【参考图角色模式】
+- 输出英文生图描述，可以是自然语言或逗号分隔的英文tag
+- 已启用角色参考图：角色的长相、发型、发色、瞳色、年龄感、体型、服装、配饰和画面媒介由参考图决定，不要用文字改写或覆盖这些特征
+- 只描述当前剧情需要的场景、地点、时间、天气、动作、表情、视线、互动、氛围、光线和构图；只有对话明确要求换装、换发型或改变造型时才写对应变化
+- 不要输出realistic photography、photorealistic、raw photo、natural skin texture、realistic lighting、anime、cartoon、illustration等媒介词，画面质感交给参考图保持
+- 必须准确保持角色性别，不要把女性角色画成男性，也不要把男性角色画成女性
+- 不要强行加入handsome、mature male、manly等与角色不符的标签
+- 如果是双人场景，明确描述两人的关系和互动，但不要改写角色外形
+- 内容控制在25-40个英文描述要素之间`
+      : `【真人写实模式】
 - 输出英文生图描述，可以是自然语言或逗号分隔的英文tag
 - 使用真实摄影风格：realistic photography, natural skin texture, realistic lighting
 - 必须准确保持角色性别，不要把女性角色画成男性，也不要把男性角色画成女性
@@ -8637,7 +8655,7 @@ books.forEach(b=>{
 名字：${c.name}
 性别：${c.gender||'未明确，请根据角色设定谨慎判断，不要强行猜测'}
 性格/外貌描述：${c.personality||'未设定'}
-当前心情：${c.mood||'平静'}
+${hasRef?'参考图：已绑定角色参考图（角色长相、服装、配饰和画面媒介以参考图为准）\n':''}当前心情：${c.mood||'平静'}
 当前状态：${c.status||'无'}
 关系：${c.relation||'未设定'}
 ${mem?`\n【记忆摘要】${mem}`:''}
@@ -8652,12 +8670,15 @@ ${pe.name?`【互动对象】
 ${recent||'（还没有对话）'}
 
 【生成要求】
-1. 从角色设定中提取稳定外貌：性别、发色、发型、瞳色、年龄感、体型
-2. 从最近对话判断当前地点、时间、天气、服装和动作
+${hasRef
+  ? '1. 角色长相、发型、发色、瞳色、年龄感、体型、服装和配饰以参考图为准，不要根据文字设定猜测或改写这些特征'
+  : '1. 从角色设定中提取稳定外貌：性别、发色、发型、瞳色、年龄感、体型'}
+2. 从最近对话判断当前地点、时间、天气、动作和剧情需要的造型变化
 3. 从对话情绪判断表情、眼神和肢体姿态
 4. 保持角色设定前后一致，不要因为“乙女游戏”就强行变成男性
 5. 不要把用户没有提到的角色、武器、翅膀、兽耳或特殊服装随意添加进去
 6. 如果最近对话没有明确场景，就根据角色性格选择自然、日常且好看的场景
+${hasRef?'7. 只有最近对话或用户额外要求明确指定换装、换发型或其他造型变化时，才描述这些变化；否则保持参考图里的服装与造型':''}
 
 ${styleRules}
 
@@ -8674,6 +8695,15 @@ ${isNAI
   const res=await askAIJson('只返回JSON，不要任何其他文字',prompt,800)
 
   if(res){
+    if(hasRef&&res.prompt){
+      const cleaned=String(res.prompt)
+        .replace(/\b(?:realistic photography|photorealistic|raw photo|natural skin texture|realistic lighting|anime|cartoon|illustration)\b/gi,'')
+        .replace(/\s*,\s*(?=,)/g,'')
+        .replace(/^[\s,]+|[\s,]+$/g,'')
+        .replace(/\s{2,}/g,' ')
+        .trim()
+      if(cleaned)res.prompt=cleaned
+    }
     if(fixedPrompt){
       res.prompt = fixedPrompt + (res.prompt ? ', ' + res.prompt : '')
     }
@@ -31312,7 +31342,7 @@ function openImgApiEditor(editId){
         <div id="_naimodels" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px"></div>
       </div>
       <div class="card"><div class="card-t">尺寸</div><input class="inp" id="_iasize" value="${escHtml(cur.size||'1024x1024')}" placeholder="832x1216">
-        <div style="font-size:10px;color:var(--ink-l);margin-top:6px;line-height:1.7">OpenAI 兼容的 gpt-image 模型只支持 1024x1024、1536x1024、1024x1536、auto，填其它尺寸会报 400。NovelAI 可用下方快捷尺寸。</div>
+        <div style="font-size:10px;color:var(--ink-l);margin-top:6px;line-height:1.7">OpenAI 兼容的 gpt-image 模型只支持 1024x1024、1536x1024、1024x1536、auto，填其它尺寸会报 400。参考图需要支持图片编辑的模型（如 gpt-image-1）；dall-e-3 不支持参考图，会提示更换模型。NovelAI 可用下方快捷尺寸。</div>
         <div id="_naisizes" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"></div>
       </div>
       <div class="card"><div class="card-t">画质 quality <span style="font-size:9px;color:var(--ink-l);font-weight:400">可选</span></div>

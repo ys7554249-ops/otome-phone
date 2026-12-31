@@ -37,7 +37,7 @@ function setup({ model = 'portrait-model-alias', load, respond, config = {} } = 
 }
 
 test('model aliases send a single reference as multipart edits', async () => {
-  for (const model of ['portrait-model-alias', 'dall-e-3', 'gpt-image-1']) {
+  for (const model of ['portrait-model-alias', 'dall-e-2', 'gpt-image-1']) {
     const h = setup({ model });
     assert.equal(await h.run({ ref: 'first' }), 'data:image/png;base64,result');
     assert.equal(h.calls.length, 1);
@@ -57,6 +57,17 @@ test('model aliases send a single reference as multipart edits', async () => {
     assert.equal(await image.text(), 'first');
     assert.equal(call.body.has('image[]'), false);
     assert.deepEqual(h.alerts, []);
+  }
+});
+
+test('dall-e-3 rejects references before loading or sending a generation request', async () => {
+  for (const model of ['dall-e-3', 'dall-e-3:latest', 'dall-e-3-hd']) {
+    const h = setup({ model });
+    assert.equal(await h.run({ ref: 'first' }), null);
+    assert.equal(h.loaded.length, 0);
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.alerts.length, 1);
+    assert.match(h.alerts[0], /dall-e-3.*不支持参考图.*gpt-image-1/);
   }
 });
 
