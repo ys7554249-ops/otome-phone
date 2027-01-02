@@ -33,6 +33,9 @@ test('percent helpers map legacy presets, clamp, snap and convert px', () => {
   assert.equal(run('_chatFontPx("70")'), 9.1);
   assert.equal(run('_chatFontPx("130")'), 16.9);
   assert.equal(run('_chatFontPx("12")'), 11.7);
+  assert.equal(run('_uiFontRootPx("100")'), 16);
+  assert.equal(run('_uiFontRootPx("150")'), 24);
+  assert.equal(run('_uiFontRootPx("70")'), 11.2);
 });
 
 test('validators accept percent grid and legacy presets while rejecting junk', () => {
@@ -48,11 +51,12 @@ test('validators accept percent grid and legacy presets while rejecting junk', (
 test('beauty page renders a percent slider with live preview and persists normalized values', () => {
   assert.match(html, /id="_chatFontPct" min="\$\{CHAT_FONT_MIN\}" max="\$\{CHAT_FONT_MAX\}" step="\$\{CHAT_FONT_STEP\}"/);
   assert.match(html, /id="_chatFontPctLabel"/);
-  assert.match(html, /id="_chatFontPreview"[^>]*font-size:\$\{_chatFontSize\}px/);
+  assert.match(html, /id="_chatFontPreview"[^>]*font-size:0\.8125rem/);
   assert.doesNotMatch(html, /_fsopt/, 'legacy preset buttons removed');
   const handler = html.slice(html.indexOf("const _chatFontRange=body.querySelector('#_chatFontPct')"), html.indexOf('// 字体库功能'));
   assert.match(handler, /store\.set\('chatFontSize',pct\)/);
   assert.match(handler, /applyBeauty\(\)/);
+  assert.doesNotMatch(handler, /preview\.style\.fontSize/);
 });
 
 test('defaults, import validation and applyBeauty use percent values and migrate legacy storage', () => {
@@ -60,12 +64,26 @@ test('defaults, import validation and applyBeauty use percent values and migrate
   const imp = html.slice(html.indexOf("if('chatFontSize' in s){"), html.indexOf(";[['wallpaper','桌面壁纸']"));
   assert.match(imp, /_validChatFontSize\(s\.chatFontSize\)/);
   assert.match(imp, /_normalizeChatFontSize\(s\.chatFontSize\)/);
-  assert.match(imp, /skipped\.push\('聊天字号'\)/);
+  assert.match(imp, /skipped\.push\('界面字号'\)/);
   const apply = html.slice(html.indexOf('// 【聊天字号】按百分比换算'), html.indexOf('// 强制层放在独立 style 里'));
   assert.match(apply, /_normalizeChatFontSize\(_chatFontRaw===null\?'100':_chatFontRaw\)/);
   assert.match(apply, /String\(_chatFontRaw\)!==_chatPct\)store\.set\('chatFontSize',_chatPct\)/);
-  assert.match(apply, /font-size:\$\{_chatFs\}px!important/);
+  assert.match(apply, /document\.documentElement\.style\.fontSize=_uiFontRootPx\(_chatPct\)\+'px'/);
+  assert.match(apply, /const _chatFs=\(CHAT_FONT_BASE_PX\/16\)\+'rem'/);
+  assert.match(apply, /font-size:\$\{_chatFs\}!important/);
   assert.match(apply, /const _chatLh=Number\(_chatPct\)>=120\?'1\.9':'1\.8'/);
+});
+
+test('global UI font scale drives root rem sizes across styles and external css', () => {
+  assert.match(html, /html\{font-size:16px;-webkit-text-size-adjust:100%;text-size-adjust:100%\}/);
+  assert.match(html, /document\.documentElement\.style\.fontSize=_uiFontRootPx\(_chatPct\)\+'px'/);
+  assert.match(html, /\.card-t\{font-size:0\.6875rem/);
+  assert.doesNotMatch(html.replace('html{font-size:16px;', 'html{'), /font-size\s*:\s*[0-9.]+px/);
+  assert.doesNotMatch(html, /fontSize\s*[=:]\s*['"][0-9.]+px/);
+  for (const css of ['builtin-ui.css', 'desktop-widgets.css', 'sticker-panel.css']) {
+    const text = fs.readFileSync(path.join(root, css), 'utf8');
+    assert.doesNotMatch(text, /font-size\s*:\s*[0-9.]+px/, css);
+  }
 });
 
 test('android WebView pins text zoom so system font scale does not enlarge the app', () => {
