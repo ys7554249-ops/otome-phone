@@ -95,6 +95,7 @@ try{
 <style>
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none}
 html,body,#app{width:100%;height:100%;overflow:hidden;position:fixed;top:0;left:0;right:0;bottom:0}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{font-family:Georgia,'Songti SC','STSong','Noto Serif SC',serif;background:var(--cream,#fef8f4)}
 :root{--rose:#e8a0b4;--rose-l:#f5d5de;--rose-d:#c47a92;--cream:#fef8f4;--ink:#4a3a3a;--ink-l:#8a7a7a;--green:#8a9a6e;--lav:#c5b8d4;--gold:#d4a574;--bar-bg:rgba(254,248,244,.95);--bar-bg-n:rgba(42,32,53,.9);--bar-border:rgba(232,160,180,.1);--bar-border-n:rgba(200,180,220,.08)}
 #app.night~html,#app.night{--cream:#1a1224}
@@ -1130,6 +1131,30 @@ function getBubbleStyle(isU,n){
   if(extraStyle) style+=extraStyle.endsWith(';')?extraStyle:(extraStyle+';')
 
   return { bg, color, borderRadius, style }
+}
+
+// ===== 聊天字号百分比 =====
+const CHAT_FONT_BASE_PX=13
+const CHAT_FONT_MIN=70,CHAT_FONT_MAX=150,CHAT_FONT_STEP=5
+const CHAT_FONT_LEGACY={'12':'90','13':'100','14':'110','15':'120','16':'130'}
+function _validChatFontSize(v){
+  if(typeof v==='number')v=String(v)
+  if(typeof v!=='string')return false
+  if(Object.prototype.hasOwnProperty.call(CHAT_FONT_LEGACY,v))return true
+  const n=Number(v)
+  return Number.isInteger(n)&&n>=CHAT_FONT_MIN&&n<=CHAT_FONT_MAX&&n%CHAT_FONT_STEP===0
+}
+function _normalizeChatFontSize(v){
+  if(typeof v==='number')v=String(v)
+  if(typeof v!=='string'||!v.trim())return '100'
+  if(Object.prototype.hasOwnProperty.call(CHAT_FONT_LEGACY,v))return CHAT_FONT_LEGACY[v]
+  const n=Number(v)
+  if(!Number.isFinite(n))return '100'
+  const snapped=Math.round(n/CHAT_FONT_STEP)*CHAT_FONT_STEP
+  return String(Math.max(CHAT_FONT_MIN,Math.min(CHAT_FONT_MAX,snapped)))
+}
+function _chatFontPx(v){
+  return Math.round(CHAT_FONT_BASE_PX*Number(_normalizeChatFontSize(v)))/100
 }
 
 // ===== 自由气泡 CSS 系统 =====
@@ -5492,6 +5517,55 @@ function pickAvatar(obj,key,cb){
   inp.click()
 }
 
+function buildAvatarPrompt(target, kind, opts={}){
+  const clean=value=>typeof value==='string'?value.trim():''
+  const name=clean(target&&target.name)||(kind==='persona'?'我的马甲':'角色')
+  const descriptors=[
+    clean(target&&target.gender),
+    kind==='persona'?clean(target&&target.identity):'',
+    clean(target&&target.personality),
+    kind==='character'?clean(target&&target.relation):'',
+    clean(target&&target.mood),
+    clean(target&&target.status)
+  ].filter(Boolean).join('；').slice(0,260)
+  const hasRef=Boolean(opts&&opts.ref)
+  if(typeof imgApi!=='undefined'&&imgApi&&imgApi.provider==='novelai'){
+    const tags=['masterpiece','best quality','newest','very aesthetic','absurdres','solo','portrait','upper body','looking at viewer','detailed face','soft lighting','clean background']
+    const gender=clean(target&&target.gender)
+    if(gender)tags.splice(5,0,/女|female|girl/i.test(gender)?'1girl':'1boy')
+    if(hasRef)tags.push('keep reference character identity and outfit')
+    return tags.join(', ')+(descriptors?'; '+name+' / '+descriptors:'')+', no text, no watermark'
+  }
+  return `单人角色头像，正方形 1:1 构图，正面半身，脸部清晰居中，面向镜头，自然表情，柔和光效，干净简洁背景，精美乙女游戏立绘质感，高清细节；角色：${name}${descriptors?`；设定：${descriptors}`:''}。不要出现文字、水印、边框、多人。`
+}
+
+async function generateAiAvatar(target, key, {prompt, ref='', strength, onSaved}={}){
+  if(!imgApi||!imgApi.key){showToast('请先在设置里配置生图 API Key');return false}
+  if(typeof prompt!=='string'||!prompt.trim()){showToast('缺少头像提示词');return false}
+  let url=''
+  try{
+    url=await genImage(prompt.trim(),{ref:ref||undefined,strength,throwOnError:true})
+  }catch(error){
+    showToast('头像生成失败：'+((error&&error.message)||'请稍后重试'))
+    return false
+  }
+  if(!url){showToast('头像生成失败：未返回图片');return false}
+  let imgId=''
+  try{imgId=await saveImage(url)}catch(error){imgId=''}
+  if(typeof url==='string'&&url.startsWith('blob:')){try{URL.revokeObjectURL(url)}catch(e){}}
+  if(!imgId){showToast('头像保存失败，请重试');return false}
+  const previous=target[key]
+  target[key]=imgId
+  try{
+    if(typeof onSaved==='function')onSaved(imgId)
+  }catch(error){
+    target[key]=previous
+    showToast('头像保存失败，请重试')
+    return false
+  }
+  return true
+}
+
 const AVATAR_DECORATIONS={
   cloud:{name:'云朵蝴蝶结',art:'<g stroke="#c5d9e8" stroke-width="2" stroke-linejoin="round"><path fill="#f7fcff" d="M7 34C0 32 1 23 8 22C6 12 21 8 26 17C35 15 39 29 30 32Z"/><path fill="#e9f4fc" d="M76 91C68 89 70 80 77 80C78 70 92 70 95 79C104 80 102 91 94 92Z"/></g><g fill="#f7dce8" stroke="#d9a9c0" stroke-width="2" stroke-linejoin="round"><path d="M69 14Q49 -2 53 19Q56 29 70 19Q81 34 88 24Q99 7 73 14Z"/><path d="M68 19L62 33L72 28L79 34L76 19"/><ellipse cx="71" cy="17" rx="5" ry="6"/></g><path d="M13 72L16 78L23 79L18 84L19 91L13 87L7 90L8 83L3 78L10 77Z" fill="#f9e6b9" stroke="#ddc899" stroke-width="1.5"/> '},
   moon:{name:'星月晚安',art:'<path d="M27 3C4 1 -2 30 17 37C7 24 13 11 27 3Z" fill="#ffeac1" stroke="#d8c397" stroke-width="2"/><g fill="#e5def5" stroke="#bcb0d7" stroke-width="2" stroke-linejoin="round"><path d="M83 8L87 17L97 19L89 26L91 36L82 31L73 36L75 26L68 19L78 17Z"/><path d="M26 78L30 85L39 86L32 92L33 100L25 96L18 100L19 92L13 86L22 85Z"/></g><path d="M88 66V80M81 73H95M48 7V15M44 11H52" stroke="#d4bdcf" stroke-width="2.5" stroke-linecap="round"/>'},
@@ -6601,6 +6675,45 @@ function _checkupReplyPrompt(checkup){
   return `\n\n【承接当前对话】前一轮是你本人主动发消息，对方现在在回应你。先接住对方这次的话，结合你刚才整组消息作答。对方用玩笑、反问或只发问号时，也要交代你刚才到底在说什么，再自然转到其他话题。已说过的话需要承认；其中的猜测不自动成为事实。若先前表述越界或不符人设关系，可以按你的性格澄清、解释或收回，要有过渡，不能突然重置话题，也不必继续错误的占有情境。${checkup.opening ? '\n你当时说过：'+checkup.opening : ''}`;
 }
 
+// 读心只允许保存和展示角色自己的心声，剥离用户或其他人物的心理活动标签。
+function _otherThoughtOwnerRe(){
+  return '用户|玩家|对方(?:角色)?|旁白|路人|其他人|\\{\\{user\\}\\}|\\{\\{char\\}\\}|user';
+}
+function stripOtherThoughtTags(text){
+  if(typeof text!=='string')return ''
+  const other=_otherThoughtOwnerRe()
+  const thought='心声|心聲|内心|內心|内心独白|內心獨白|内心想法|想法|心里话|心理活动?|心理|心想|心里想|暗想'
+  return text
+    .replace(new RegExp(`<\\s*(?:${other})\\s*(?:的)?\\s*(?:${thought})\\s*>[\\s\\S]*?<\\s*\\/[^>]+\\s*>`,'gi'),'')
+    .replace(new RegExp(`[\\[【(（]\\s*(?:${other})\\s*(?:的)?\\s*(?:${thought})\\s*[:：][^\\]】)）\\n]*(?:[\\]】)）]|$)`,'gi'),'')
+    .replace(new RegExp(`(?:^|[\\n|｜])\\s*(?:${other})\\s*(?:的)?\\s*(?:${thought})\\s*[:：][^\\n\\]】)）]*`,'gim'), _trimOtherThoughtClause)
+    .replace(new RegExp(`(?:^|[\\n|｜；;，,。！？!?])\\s*(?:${other})\\s*(?:的)?\\s*(?:${thought})\\s*[:：]?[^\\n|｜；;]*`,'gim'), _trimOtherThoughtClause)
+}
+function _trimOtherThoughtClause(match, offset, full){
+  if(!match)return ''
+  const ch=match[0]
+  if(ch==='\n')return '\n'
+  if(ch==='|'||ch==='｜')return ''
+  if(/[；;，,。！？!?]/.test(ch)){
+    const rest=typeof full==='string'?full.slice(offset+match.length):''
+    return /^\s*(?:$|[\n\]】)）])/.test(rest)?'':ch
+  }
+  return ''
+}
+function characterOwnThoughts(raw,c){
+  if(typeof raw!=='string')return ''
+  const other=_otherThoughtOwnerRe()
+  let text=stripOtherThoughtTags(raw).trim()
+  if(!text)return ''
+  const ownLine=new RegExp(`^(?:${other})\\s*(?:的)?\\s*(?:心声|心聲|内心|內心|内心独白|想法|心里话|心理|心想|心里想|暗想)?\\s*[:：]`,'i')
+  text=text.split(/\n+/).map(line=>line.trim()).filter(line=>line&&!ownLine.test(line)).join('\n').trim()
+  if(c&&c.name){
+    const named=new RegExp(`^${String(c.name).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\s*(?:的)?\\s*(?:心声|心聲|内心|內心|内心独白|想法|心里话)\\s*[:：]\\s*`,'i')
+    text=text.replace(named,'').trim()
+  }
+  return text.slice(0,500)
+}
+
 // Whole-reply controls use explicit generation IDs; old saves retain user-delimited turns.
 function _chatReplyActions(messages,events=[]){
   // Older saves often already link all bubbles of one response to a chat memory event.
@@ -6950,7 +7063,7 @@ ${(c.dungeonHistory&&c.dungeonHistory.length)?'\n【你经历过的往事】\n'+
 - 不要只输出HTML卡片、不要剧本格式（角色名：台词）、不要一段话全是对话没有描写。
 - 【严禁解析式写作】绝对不要在正文里分析标点符号的含义（"那个问号是装饰性的""这句话的语义是"）、不要解释修辞手法（"这是一个比喻""这句话其实是在暗示"）、不要像语文阅读理解答题一样拆解对话的深层含义。小说不是语文试卷。角色的心思用动作、神态、身体反应来传递，读者自己品。你只管写发生了什么，别告诉读者该怎么理解。
 - 【严禁凑字废话】不要为了写长而加入无意义的心理分析长段、不要反复用不同措辞重复同一件事、不要对一个简单的动作展开五六行的比喻排列。信息密度比字数重要。每一句话都必须推进场景、揭示性格、或制造张力——做不到这三点的句子就砍掉。
-- 【严禁输出系统元数据】你收到的系统提示中的角色名、模式名、地点、角色状态、心情、余额、店铺信息、记忆摘要等内容，全部是给你参考的内部信息。绝对不要在回复正文里输出任何形如【角色：xxx】【模式：xxx】【当前地点：xxx】【当前状态】、心情：xxx、小金库：xxx 的标题行、状态栏或信息块！系统强制要求的开头 [状态:|心情:|心声:] 内部标签必须作为回复第一行原样输出，写完立刻换行；从第二行起直接写场景和动作。你是在写小说，不是在填表。
+- 【严禁输出系统元数据】你收到的系统提示中的角色名、模式名、地点、角色状态、心情、余额、店铺信息、记忆摘要等内容，全部是给你参考的内部信息。绝对不要在回复正文里输出任何形如【角色：xxx】【模式：xxx】【当前地点：xxx】【当前状态】、心情：xxx、小金库：xxx 的标题行、状态栏或信息块！系统强制要求的开头 [状态:|心情:|心声:] 内部标签必须作为回复第一行原样输出，写完立刻换行；从第二行起直接写场景和动作。你是在写小说，不是在填表。心声只写当前角色自己的内心独白，不要替用户或其他人写心声。
 
 【去八股·正文文风铁律】本规则从首句到末句持续生效，叙述、对白、心理描写、引语全部适用。每一句直接采用符合规则的表达，禁止先写出违禁内容再修改。
 
@@ -13050,6 +13163,9 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     }
 
     if(!_cardHit){
+      forcedTag += '\n【心声归属】「心声」字段只能写当前角色自己的内心独白；严禁写用户、对方、玩家或任何其他人的心声、想法和心理活动，也不要输出多条分角色心声。';
+    }
+    if(!_cardHit){
       forcedTag=forcedTag.replace(/\|剧情时间:[^|]+(?=\|心声:)/,'');
       forcedTag += '\n【内部记忆提炼】正文和状态写完后，最后附加 <memory_facts>[{"kind":"承诺","from":"assistant","quote":"本轮正文中的逐字短句"}]</memory_facts>。最多3项，每项quote为4至80字的完整简短事实句，kind仅用事实、承诺、关系、偏好，from仅用user（本轮用户原文）或assistant（本次正文）。只选择值得长期记住的新事实、明确承诺、关系变化、稳定偏好；保留否定、条件、人物与时间，忽略环境动作长描写、假设和重复内容，禁止编造或改写引用。没有重要信息输出空数组。此标签仅供内部记录。';
       forcedTag += `\n【剧情时间记录·所有模式通用】只有用户已明确设定当前场景时间（包括角色、开场、世界书中的明确设定），或已有已确认剧情时间时，才在末尾单独输出 [剧情时间:当前场景时间]。延续或合理推进已确认时间；普通线上聊天使用设备兜底时省略此标签，绝不把自行编造的时间存成设定。首次建立时间时另附 [时间依据:明确设定当前场景时间的用户原文]，逐字引用本轮、用户历史或角色/开场/生效世界书的原文；问时间、回忆、未来约定、引用、假设不算当前场景设定。用户明确清除时间设定时输出 [剧情时间:清除][时间依据:本轮用户清除指令原文]；后续轮次保持清除结果，直到用户重新设定，已清除的历史时间不可再次充当依据。`;
@@ -13248,6 +13364,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
     let memoryFacts=[];
     try { const parsed=JSON.parse(r.text.match(/<memory_facts\b[^>]*>([\s\S]*?)<\/memory_facts>/i)?.[1]||'[]');if(Array.isArray(parsed))memoryFacts=parsed; } catch {}
     let text = stripMemory(r.text);
+    text = stripOtherThoughtTags(text);
         // 删除AI生成的空 details 卡片，避免只显示一个番外标题
     text = text.replace(
       /<details\b[^>]*>\s*<summary\b[^>]*>[\s\S]*?<\/summary>\s*<\/details>/gi,
@@ -13274,7 +13391,7 @@ window.getSmartChatReply = async (userTexts, c, onChunk, requestOptions={}) => {
         .replace(/\n?\s*\[心声[:：][^\]\n]*\]/gi, '')
         .replace(/\n?\s*心声[:：][^\n]*/gi, '')
         .replace(/^```html\s*/gi,'').replace(/```\s*$/g,'').trim()
-      return { text: cleanCard, thoughts: _cardThoughts, memoryFacts }
+      return { text: cleanCard, thoughts: characterOwnThoughts(_cardThoughts,c), memoryFacts }
     }
     
     let thoughts = '', newStatus = '', newMood = '', newTimeline;
@@ -13575,7 +13692,7 @@ text = text.split('\n').map(l => l.trim()).filter(l => l).join('\n');
       text=text.replace(/<(status|ztl|plot|StatusBar|novel_status)\b[^>]*>[\s\S]*?<\/\1>|(?:(?!<(?:status|ztl|plot|StatusBar|novel_status)\b)[\s\S])+/gi,
         (chunk,status)=>status?chunk:window.StickerLibrary.normalizeActions(stickers,chunk));
     }
-    return { text: text || '...', thoughts, cardHtml, memoryFacts, state:{mood:newMood,status:newStatus,storyTimeline:newTimeline} };
+    return { text: text || '...', thoughts: characterOwnThoughts(thoughts,c), cardHtml, memoryFacts, state:{mood:newMood,status:newStatus,storyTimeline:newTimeline} };
 };
 
 
@@ -14092,7 +14209,7 @@ const radius=bubbleVisual.borderRadius
       const metadataHtml=_messageMetadataHtml(m)
       const toolsHtml=!isU?`
   <div style="display:flex;align-items:center;gap:8px;margin-top:4px;white-space:nowrap;">
-    ${replyActions.has(idx)&&typeof m.thoughts==='string'&&m.thoughts.trim()?`<div class="_readmind" data-idx="${idx}" title="查看已保存的心声，不调用 API" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">读心</div>`:''}
+    ${replyActions.has(idx)&&typeof m.thoughts==='string'&&characterOwnThoughts(m.thoughts,c)?`<div class="_readmind" data-idx="${idx}" title="查看已保存的心声，不调用 API" style="font-size:9px;color:var(--lav);cursor:pointer;opacity:.8">读心</div>`:''}
     <div class="_quoteact" data-name="${escHtml(c.name)}" data-text="${encodeURIComponent(m.text)}" style="font-size:9px;color:var(--ink-l);cursor:pointer;opacity:.8">引用</div>
     <div class="_paiyipai" data-name="${escHtml(c.name)}" style="font-size:9px;color:var(--rose-d);cursor:pointer;opacity:.8">拍一拍</div>
     <div class="_playtts" data-text="${encodeURIComponent(m.text)}" data-tts-text="${encodeURIComponent(chatTtsText(m,c,_msgIsOffline(m)))}" style="cursor:pointer;opacity:.5">${I.play(n?'#c8a8d0':'var(--rose)',13)}</div>
@@ -14664,6 +14781,7 @@ if(document.fonts&&document.fonts.ready){document.fonts.ready.then(reportHeight)
           const value = String(f.value)
             .replace(/\{\{user\}\}/gi, meName)
             .replace(/\{\{char\}\}/gi, charName);
+          if(/用户|玩家|对方|\{\{user\}\}/i.test(label)&&/心声|心聲|独白|獨白|内心|內心|想法|心理/i.test(label)) continue;
           if(/^(时间|時間|time|日期|date|時刻)$/i.test(label)){
             header.push({ icon:'🕐', text:value });
           } else if(/^(地点|地點|location|场景|場景|位置)$/i.test(label)){
@@ -14675,7 +14793,8 @@ if(document.fonts&&document.fonts.ready){document.fonts.ready.then(reportHeight)
           } else if(/^(心情|情绪|情緒|mood|表情)$/i.test(label)){
             badges.push({ label, value, kind:'mood' });
           } else if(/心声|心聲|独白|獨白|内心|內心|反语|反語|阴暗|陰暗|吐槽|旁白|想法/i.test(label)){
-            quotes.push({ label, value });
+            const own=characterOwnThoughts(value,c);
+            if(own) quotes.push({ label, value:own });
           } else {
             paragraphs.push({ label, value });
           }
@@ -15251,7 +15370,7 @@ if(!isU){
     if(_pulled.status || _pulled.text!==txt.trim()){
       txt = _pulled.text
       _mainText = txt
-      _statusText = _pulled.status
+      _statusText = stripOtherThoughtTags(_pulled.status)
     }
   }
   // 普通角色消息才解析状态栏。
@@ -15350,6 +15469,7 @@ if(!isU){
       // 折叠多余空行
       .replace(/\n{3,}/g, '\n\n')
       .trim()
+    _statusText = stripOtherThoughtTags(_statusText).trim()
 
     // 从正文里移除整段状态块，防止重复显示
     if(_statusFullMatch){
@@ -17941,7 +18061,8 @@ if(_selectMode){
          !replyRounds(list).has(idx)||saved?.from!=='c'||
          !shown||shown.text!==saved.text||shown.thoughts!==saved.thoughts||shown.replyTurnId!==saved.replyTurnId||
          typeof saved.thoughts!=='string'||!saved.thoughts.trim())return;
-      const thoughts=saved.thoughts.trim();
+      const thoughts=characterOwnThoughts(saved.thoughts.trim(),c);
+      if(!thoughts)return;
   showModal('偷听心声',(mb)=>{
     const _n=isN()
     mb.innerHTML=`
@@ -20111,7 +20232,10 @@ pages.charedit=()=>{
   body.innerHTML=`
     <div style="text-align:center;margin-bottom:16px">
       <div id="_cavatar" style="cursor:pointer;display:inline-block">${avatarEl(c,80)}</div>
-      <div><button type="button" class="btn-sub" id="_cdecoration">头像装扮</button></div>
+      <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+        <button type="button" class="btn-sub" id="_cdecoration">头像装扮</button>
+        <button type="button" class="btn-sub" id="_cavatarai">AI生成头像</button>
+      </div>
       <div style="font-size:10px;color:var(--ink-l);margin-top:6px;font-style:italic">点击更换头像</div>
     </div>
 
@@ -20198,6 +20322,33 @@ pages.charedit=()=>{
 
   body.querySelector('#_cavatar').onclick=()=>{pickAvatar(c,'avatar',()=>{saveCharList();render('charedit')})}
   body.querySelector('#_cdecoration').onclick=()=>openAvatarDecoration(c,saveCharList,()=>{body.querySelector('#_cavatar').innerHTML=avatarEl(c,80)})
+  body.querySelector('#_cavatarai').onclick=async()=>{
+    const btn=body.querySelector('#_cavatarai')
+    if(btn.getAttribute('aria-busy')==='true')return
+    const draft={
+      name:body.querySelector('#_cn').value.trim()||c.name,
+      personality:body.querySelector('#_cp').value.trim()||c.personality,
+      relation:body.querySelector('#_cr').value.trim()||c.relation,
+      mood:body.querySelector('#_cm').value.trim()||c.mood,
+      status:body.querySelector('#_cs').value.trim()||c.status,
+      gender:c.gender||''
+    }
+    const ref=c.refImg||''
+    const label=btn.textContent
+    btn.textContent='生成中...';btn.setAttribute('aria-busy','true');btn.style.opacity='.6';btn.style.pointerEvents='none'
+    await generateAiAvatar(c,'avatar',{
+      prompt:buildAvatarPrompt(draft,'character',{ref}),
+      ref,
+      strength:c.refStrength||.55,
+      onSaved:()=>{
+        saveCharList()
+        const avatar=body.querySelector('#_cavatar')
+        if(avatar)avatar.innerHTML=avatarEl(c,80)
+        if(body.isConnected)showToast('头像已生成并保存')
+      }
+    })
+    btn.textContent=label;btn.removeAttribute('aria-busy');btn.style.opacity='1';btn.style.pointerEvents='auto'
+  }
 
   // 生图参考图
   const cRefThumb=body.querySelector('#_crefthumb')
@@ -20537,7 +20688,10 @@ pages.personaedit=()=>{
   body.innerHTML=`
     <div style="text-align:center;margin-bottom:16px">
       <div id="_pavatar_preview" style="display:inline-block">${avatarEl(q,72,I.mirror('var(--lav)',32))}</div>
-      <div><button type="button" class="btn-sub" id="_pdecoration">头像装扮</button></div>
+      <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+        <button type="button" class="btn-sub" id="_pdecoration">头像装扮</button>
+        <button type="button" class="btn-sub" id="_pavatarai">AI生成头像</button>
+      </div>
       <div class="card" style="margin-top:10px;text-align:left"><div class="card-t">头像链接</div><input class="inp" id="_pavatarurl" value="${escHtml((q.avatar&&!q.avatar.startsWith('img_'))?q.avatar:'')}" placeholder="粘贴图片URL，例如 https://..."></div>
     </div>
 
@@ -20576,6 +20730,33 @@ pages.personaedit=()=>{
   `
   p.appendChild(body);app.appendChild(p)
     body.querySelector('#_pdecoration').onclick=()=>openAvatarDecoration(q,savePersonaList,()=>{body.querySelector('#_pavatar_preview').innerHTML=avatarEl(q,72,I.mirror('var(--lav)',32))})
+    body.querySelector('#_pavatarai').onclick=async()=>{
+      const btn=body.querySelector('#_pavatarai')
+      if(btn.getAttribute('aria-busy')==='true')return
+      const draft={
+        name:body.querySelector('#_pn').value.trim()||q.name,
+        identity:body.querySelector('#_pi').value.trim()||q.identity,
+        personality:body.querySelector('#_pp').value.trim()||q.personality,
+        gender:q.gender||''
+      }
+      const ref=q.refImg||''
+      const label=btn.textContent
+      btn.textContent='生成中...';btn.setAttribute('aria-busy','true');btn.style.opacity='.6';btn.style.pointerEvents='none'
+      await generateAiAvatar(q,'avatar',{
+        prompt:buildAvatarPrompt(draft,'persona',{ref}),
+        ref,
+        strength:q.refStrength||.55,
+        onSaved:()=>{
+          savePersonaList()
+          const preview=body.querySelector('#_pavatar_preview')
+          if(preview)preview.innerHTML=avatarEl(q,72,I.mirror('var(--lav)',32))
+          const urlInput=body.querySelector('#_pavatarurl')
+          if(urlInput)urlInput.value=''
+          if(body.isConnected)showToast('头像已生成并保存')
+        }
+      })
+      btn.textContent=label;btn.removeAttribute('aria-busy');btn.style.opacity='1';btn.style.pointerEvents='auto'
+    }
     const refThumb=body.querySelector('#_prefthumb')
     const refInput=body.querySelector('#_preffile')
     const refDel=body.querySelector('#_prefr')
@@ -25368,10 +25549,16 @@ pages.beauty=()=>{
 
     <div class="card">
       <div class="card-t">聊天字号</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        ${[{v:'12',l:'小'},{v:'13',l:'标准'},{v:'14',l:'大'},{v:'15',l:'特大'},{v:'16',l:'超大'}].map(o=>`<div class="_fsopt" data-v="${o.v}" style="padding:8px 14px;border-radius:14px;cursor:pointer;background:${store.get('chatFontSize','13')===o.v?'rgba(245,213,222,.45)':'rgba(255,255,255,.55)'};font-size:${o.v}px;border:${store.get('chatFontSize','13')===o.v?'1.5px solid var(--rose)':'1px solid transparent'}">${o.l}</div>`).join('')}
+      ${(()=>{
+        const _chatFontPct=_normalizeChatFontSize(store.get('chatFontSize','100'))
+        const _chatFontSize=_chatFontPx(_chatFontPct)
+        return `<div style="display:flex;align-items:center;gap:10px">
+        <input type="range" id="_chatFontPct" min="${CHAT_FONT_MIN}" max="${CHAT_FONT_MAX}" step="${CHAT_FONT_STEP}" value="${_chatFontPct}" aria-label="聊天字号百分比" style="flex:1;accent-color:var(--rose)">
+        <span id="_chatFontPctLabel" style="font-size:12px;color:var(--rose-d);min-width:44px;text-align:right">${_chatFontPct}%</span>
       </div>
-      <div style="font-size:10px;color:var(--ink-l);margin-top:8px;line-height:1.6">调整聊天气泡内文字大小（不影响界面其他元素）</div>
+      <div id="_chatFontPreview" style="margin-top:10px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.55);font-size:${_chatFontSize}px;line-height:1.6;color:var(--ink)">示例：今天也想和你聊聊天。</div>
+      <div style="font-size:10px;color:var(--ink-l);margin-top:8px;line-height:1.6">相对默认 13px 的百分比，仅调整聊天气泡和线下正文；越小越紧凑，越大越醒目。</div>`
+      })()}
     </div>
 
 
@@ -25643,7 +25830,20 @@ pages.beauty=()=>{
   body.querySelectorAll('._bluropt').forEach(el=>{el.onclick=()=>{store.set('blurMode',el.dataset.v);applyBeauty();render('beauty')}})
   body.querySelectorAll('._nightopt').forEach(el=>{el.onclick=()=>{store.set('nightMode',el.dataset.v);applyBeauty();render('beauty')}})
   body.querySelectorAll('._themeopt').forEach(el=>{el.onclick=()=>{curTheme=el.dataset.v;store.set('theme',curTheme);applyBeauty();render('beauty')}})
-  body.querySelectorAll('._fsopt').forEach(el=>{el.onclick=()=>{store.set('chatFontSize',el.dataset.v);applyBeauty();render('beauty')}})
+  const _chatFontRange=body.querySelector('#_chatFontPct')
+  if(_chatFontRange){
+    const _applyChatFont=(persist)=>{
+      const pct=_normalizeChatFontSize(_chatFontRange.value)
+      const label=body.querySelector('#_chatFontPctLabel')
+      if(label)label.textContent=pct+'%'
+      const preview=body.querySelector('#_chatFontPreview')
+      if(preview)preview.style.fontSize=_chatFontPx(pct)+'px'
+      if(persist!==false)store.set('chatFontSize',pct)
+      applyBeauty()
+    }
+    _chatFontRange.oninput=()=>_applyChatFont(true)
+    _chatFontRange.onchange=()=>_applyChatFont(true)
+  }
 
 // 字体库功能
 const fontLib=store.get('fontLibrary',[])
@@ -26018,7 +26218,7 @@ body.querySelector('#_savebeautylib')?.addEventListener('click',()=>{
 const _BEAUTY_DEFAULTS={
   desktopLayout:null,
   desktopWidgets:[],
-  theme:'sakura',iconLook:null,fontMode:'serif',blurMode:'soft',chatFontSize:'13',
+  theme:'sakura',iconLook:null,fontMode:'serif',blurMode:'soft',chatFontSize:'100',
   wallpaper:'',chatWall:'',groupWall:'',momentsWall:'',
   customCSS:'',customFontName:'',customFontUrl:'',
   chatBubbleStyle:DEFAULT_BUBBLE_STYLE,customAppIcons:{}
@@ -26094,7 +26294,10 @@ body.querySelector('#_impbeauty')?.addEventListener('click',()=>{
     if(globalThis.OtomeUI&&('theme' in sp||'iconLook' in s))sp.iconLook=OtomeUI.normalize(s.iconLook)
     take('fontMode',v=>['serif','sans','cute','custom'].includes(v),'字体模式')
     take('blurMode',v=>['off','soft','strong'].includes(v),'毛玻璃')
-    take('chatFontSize',v=>['12','13','14','15','16'].includes(v),'聊天字号')
+    if('chatFontSize' in s){
+      if(_validChatFontSize(s.chatFontSize))sp.chatFontSize=_normalizeChatFontSize(s.chatFontSize)
+      else skipped.push('聊天字号')
+    }
     ;[['wallpaper','桌面壁纸'],['chatWall','私聊背景'],['groupWall','群聊背景'],['momentsWall','朋友圈背景']].forEach(([k,lb])=>take(k,isImgOk,lb))
     take('customCSS',isStr,'自定义CSS')
     take('customFontName',v=>isStr(v)&&v.length<=60,'字体名称')
@@ -26782,9 +26985,12 @@ if(wall){
     customStyle.textContent = _cssForTheme
     try{localStorage.setItem('customCSS',customCSS)}catch(e){}
 
-    // 【聊天字号】线上调整字号和行高，线下正文只调整字号
-    const _chatFs = store.get('chatFontSize', '13')
-    const _chatLh = Number(_chatFs) >= 15 ? '1.9' : '1.8'
+    // 【聊天字号】按百分比换算像素：线上调整字号和行高，线下正文只调整字号
+    const _chatFontRaw=store.get('chatFontSize',null)
+    const _chatPct=_normalizeChatFontSize(_chatFontRaw===null?'100':_chatFontRaw)
+    if(_chatFontRaw!==null&&String(_chatFontRaw)!==_chatPct)store.set('chatFontSize',_chatPct)
+    const _chatFs=String(_chatFontPx(_chatPct))
+    const _chatLh=Number(_chatPct)>=120?'1.9':'1.8'
 
     _force += ` #app ._bubble-self,
 #app ._bubble-other,

@@ -11,6 +11,10 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void load() {
         super.load();
+        WebView webView = getBridge() == null ? null : getBridge().getWebView();
+        if (webView != null) {
+            webView.getSettings().setTextZoom(100);
+        }
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
