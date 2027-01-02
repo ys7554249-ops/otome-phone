@@ -33,9 +33,10 @@ test('person descriptions and empty descriptions use identity references', () =>
     const photo = ctx.chatPhotoRequest(desc, 'c');
     assert.deepEqual(Array.from(photo.opts.refs), ['identity.png']);
     assert.match(photo.prompt, /1girl/);
-    assert.match(photo.prompt, /Use the reference image as authoritative for character identity/);
-    assert.match(photo.prompt, /Keep the reference outfit unless the scene text explicitly requests a clothing change/);
-    assert.match(photo.prompt, /Do not invent conflicting facial features, hairstyle, clothing, accessories or a different art style/);
+    assert.match(photo.prompt, /Use the reference image ONLY as an identity reference/);
+    assert.match(photo.prompt, /Do NOT copy the reference hairstyle, hair color, clothing, accessories, pose, expression, camera angle, background or composition/);
+    assert.match(photo.prompt, /scene description above and the current story are authoritative for the character's present appearance/);
+    assert.match(photo.prompt, /shaved head, buzz cut, bald/);
     assert.match(photo.prompt, /Do not copy the reference background/);
     assert.match(photo.prompt, /screen, frame or inset/);
   }
@@ -44,12 +45,23 @@ test('character photos preserve the reference medium without forcing photorealis
   const { ctx } = setup();
   const photo = ctx.chatPhotoRequest('宿舍里的自拍', 'c', { subject: 'character', prompt: 'black suit, short black hair' });
   assert.match(photo.prompt, /preserve the visual style and rendering medium of the reference image/);
-  assert.match(photo.prompt, /reference image as authoritative for character identity, facial appearance, hairstyle, hair color, eye color, apparent age, outfit, accessories and rendering style/);
+  assert.match(photo.prompt, /match the character's facial features, eye color, apparent age and body type/);
+  assert.match(photo.prompt, /preserve its visual medium and level of realism/);
+  assert.doesNotMatch(photo.prompt, /authoritative for character identity/);
   assert.match(photo.prompt, /do not turn an illustrated or CG character into a photorealistic human/);
   assert.doesNotMatch(photo.prompt, /realistic photography/);
   assert.doesNotMatch(photo.prompt, /single natural candid photo/);
   assert.match(photo.prompt, /single cohesive image/);
 });
+test('story hair and outfit changes override the reference image instead of copying it', () => {
+  const { ctx } = setup();
+  const photo = ctx.chatPhotoRequest('寸头，穿着新买的连帽卫衣坐在操场看台', 'c', { subject: 'character', prompt: 'buzz cut, wearing a new hoodie, sitting on the bleachers' });
+  assert.match(photo.prompt, /buzz cut, wearing a new hoodie, sitting on the bleachers/);
+  assert.match(photo.prompt, /depict those changes clearly even when they differ from the reference/);
+  assert.match(photo.prompt, /choose what suits the current scene instead of copying the reference/);
+  assert.match(photo.prompt, /Create a new pose, expression, camera angle and composition from the scene text/);
+});
+
 test('characters without a reference get no reference instructions or refs', () => {
   const { ctx } = setup();
   ctx.charRef = () => '';
@@ -87,7 +99,10 @@ test('smart prompts keep the bound reference authoritative instead of forcing ph
   const instruction = withRef.calls[0][1];
   assert.match(instruction, /【参考图角色模式】/);
   assert.match(instruction, /参考图：已绑定角色参考图/);
-  assert.match(instruction, /角色长相、发型、发色、瞳色、年龄感、体型、服装和配饰以参考图为准/);
+  assert.match(instruction, /参考图只用于锁定五官长相、瞳色、年龄感、体型和画面媒介/);
+  assert.match(instruction, /发型、发色、服装、配饰、姿态、表情和构图必须以最近剧情为准/);
+  assert.match(instruction, /剃头、寸头、光头、剪短、染发、换装/);
+  assert.doesNotMatch(instruction, /角色的长相、发型、发色、瞳色、年龄感、体型、服装、配饰和画面媒介由参考图决定/);
   assert.doesNotMatch(instruction, /【真人写实模式】/);
   assert.doesNotMatch(instruction, /使用真实摄影风格/);
   assert.doesNotMatch(result.prompt, /realistic photography|natural skin texture|realistic lighting|anime/i);

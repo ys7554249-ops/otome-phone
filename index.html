@@ -8504,14 +8504,14 @@ function chatPhotoRequest(desc,charId,structured={}){
   const profile=c.gender||c.personality||''
   const gender=/女|female/i.test(profile)?'1girl':/男|\bmale\b/i.test(profile)?'1boy':'1person'
   const hasIdentityRef=hasCharacter&&Boolean(charRef(charId))
-  const base=imgApi.provider==='novelai'?'masterpiece, best quality':hasIdentityRef?'high detail, preserve the visual style and rendering medium of the reference image':'realistic photography, high detail, natural lighting'
+  const base=imgApi.provider==='novelai'?'masterpiece, best quality':hasIdentityRef?'high detail, preserve the visual style and rendering medium of the reference image only':'realistic photography, high detail, natural lighting'
   // Discard unstructured model tags for scene-only shots: they may force a portrait.
   const content=structured.prompt&&(hasCharacter||structured.subject==='scene'||structured.hasCharacter===false)
     ? structured.prompt : (text||'自拍')
   const refs=hasCharacter?[charRef(charId)]:[]
   if(hasCharacter&&structured.includePersona===true)refs.push(personaRef())
   const prompt=`${base}, ${content}, ${hasCharacter?gender+', natural pose':'no people, no portraits'}, ${hasIdentityRef?'single cohesive image':'single natural candid photo'}, no collage, no captions, no watermark`+
-    (hasIdentityRef?' . Use the reference image as authoritative for character identity, facial appearance, hairstyle, hair color, eye color, apparent age, outfit, accessories and rendering style. Preserve its visual medium and level of realism; do not turn an illustrated or CG character into a photorealistic human. Keep the reference outfit unless the scene text explicitly requests a clothing change. Do not invent conflicting facial features, hairstyle, clothing, accessories or a different art style. Create a new setting, pose and composition from the scene text. Do not copy the reference background or display the reference image inside a screen, frame or inset.':'')
+    (hasIdentityRef?' . Use the reference image ONLY as an identity reference: match the character\'s facial features, eye color, apparent age and body type, and preserve its visual medium and level of realism; do not turn an illustrated or CG character into a photorealistic human. Do NOT copy the reference hairstyle, hair color, clothing, accessories, pose, expression, camera angle, background or composition. The scene description above and the current story are authoritative for the character\'s present appearance: if they describe or imply a different hairstyle (including shaved head, buzz cut, bald, shorter/longer or recolored hair), different clothing, accessories, pose, expression or setting, depict those changes clearly even when they differ from the reference. When the scene text does not specify hair or clothing, choose what suits the current scene instead of copying the reference. Create a new pose, expression, camera angle and composition from the scene text. Do not copy the reference background or display the reference image inside a screen, frame or inset.':'')
   return {prompt,opts:{refs:refs.filter(Boolean),strength:c.refStrength}}
 }
 
@@ -8741,19 +8741,21 @@ books.forEach(b=>{
 - 必须准确保持角色性别，不要把女性角色画成男性，也不要把男性角色画成女性
 - 人物tag顺序：人数、性别、外貌、发型、发色、瞳色、表情、服装、姿态
 - 场景tag顺序：地点、时间、天气、光线、氛围、构图
-- 根据角色设定决定外貌，不要擅自添加与设定冲突的发色、发型、服装
+- 根据角色设定决定外貌，不要擅自添加与设定冲突的发色、发型、服装${hasRef?'\n- 已启用角色参考图：参考图只锁定五官长相和画面媒介；最近剧情里的发型、发色、服装、配饰和姿态变化优先于参考图，剧情写了剃头/寸头/剪发/染发/换装必须明确写出新造型，不要照搬参考图造型':''}
 - 如果是双人场景，明确写出1boy、1girl或2boys、2girls等正确人数标签
 - 不要加入中文、解释、句号或markdown格式
 - tag总数控制在25-40个之间`
     : hasRef
       ? `【参考图角色模式】
 - 输出英文生图描述，可以是自然语言或逗号分隔的英文tag
-- 已启用角色参考图：角色的长相、发型、发色、瞳色、年龄感、体型、服装、配饰和画面媒介由参考图决定，不要用文字改写或覆盖这些特征
-- 只描述当前剧情需要的场景、地点、时间、天气、动作、表情、视线、互动、氛围、光线和构图；只有对话明确要求换装、换发型或改变造型时才写对应变化
+- 已启用角色参考图：参考图只用于锁定五官长相、瞳色、年龄感、体型和画面媒介；发型、发色、服装、配饰、姿态、表情和构图必须以最近剧情为准，禁止照搬参考图
+- 仔细阅读最近对话，提取角色当前最新造型：剧情里只要出现剃头、寸头、光头、剪短、染发、换装、脱衣、受伤、湿发、戴帽子或口罩等变化，就必须明确写进提示词并覆盖参考图中的旧造型
+- 只有最近剧情完全没提发型或服装时，才可把参考图当作默认外观；但姿势、表情、视角和背景仍要按当前剧情重新设计
+- 只描述当前剧情需要的场景、地点、时间、天气、动作、表情、视线、互动、氛围、光线和构图
 - 不要输出realistic photography、photorealistic、raw photo、natural skin texture、realistic lighting、anime、cartoon、illustration等媒介词，画面质感交给参考图保持
 - 必须准确保持角色性别，不要把女性角色画成男性，也不要把男性角色画成女性
 - 不要强行加入handsome、mature male、manly等与角色不符的标签
-- 如果是双人场景，明确描述两人的关系和互动，但不要改写角色外形
+- 如果是双人场景，明确描述两人的关系和互动，但不要改写角色长相
 - 内容控制在25-40个英文描述要素之间`
       : `【真人写实模式】
 - 输出英文生图描述，可以是自然语言或逗号分隔的英文tag
@@ -8771,7 +8773,7 @@ books.forEach(b=>{
 名字：${c.name}
 性别：${c.gender||'未明确，请根据角色设定谨慎判断，不要强行猜测'}
 性格/外貌描述：${c.personality||'未设定'}
-${hasRef?'参考图：已绑定角色参考图（角色长相、服装、配饰和画面媒介以参考图为准）\n':''}当前心情：${c.mood||'平静'}
+${hasRef?'参考图：已绑定角色参考图（仅锁定五官长相、瞳色、年龄感、体型和画面媒介；当前发型、服装、配饰、姿态以最近剧情为准）\n':''}当前心情：${c.mood||'平静'}
 当前状态：${c.status||'无'}
 关系：${c.relation||'未设定'}
 ${mem?`\n【记忆摘要】${mem}`:''}
@@ -8787,14 +8789,14 @@ ${recent||'（还没有对话）'}
 
 【生成要求】
 ${hasRef
-  ? '1. 角色长相、发型、发色、瞳色、年龄感、体型、服装和配饰以参考图为准，不要根据文字设定猜测或改写这些特征'
+  ? '1. 参考图只用于锁定五官长相、瞳色、年龄感、体型和画面媒介；发型、发色、服装、配饰和姿态按最近剧情的最新状态描写，不要照搬参考图'
   : '1. 从角色设定中提取稳定外貌：性别、发色、发型、瞳色、年龄感、体型'}
-2. 从最近对话判断当前地点、时间、天气、动作和剧情需要的造型变化
+2. 从最近对话判断当前地点、时间、天气、动作和角色最新造型变化（剃头、寸头、剪发、染发、换装、受伤等）；剧情中已经发生的变化必须写进提示词
 3. 从对话情绪判断表情、眼神和肢体姿态
 4. 保持角色设定前后一致，不要因为“乙女游戏”就强行变成男性
 5. 不要把用户没有提到的角色、武器、翅膀、兽耳或特殊服装随意添加进去
 6. 如果最近对话没有明确场景，就根据角色性格选择自然、日常且好看的场景
-${hasRef?'7. 只有最近对话或用户额外要求明确指定换装、换发型或其他造型变化时，才描述这些变化；否则保持参考图里的服装与造型':''}
+${hasRef?'7. 只有当最近剧情完全没有提到发型或服装时，才可沿用参考图的默认造型；一旦剧情写了换发型（包括剃寸头、光头、剪短、染发）、换装、换配饰或姿态变化，必须明确描述新造型并覆盖参考图；任何情况下姿势、表情、视角和背景都按当前剧情重新设计':''}
 
 ${styleRules}
 
@@ -18582,7 +18584,7 @@ ${photoContext||'暂无历史对话'}
 对方本轮刚说：${texts.join('\n').slice(-400)}
 你刚才已发送的聊天内容：${lastTexts.slice(-400)}
 先结合完整聊天上下文判断对方此刻在聊什么、照片是否自然接得上。不要把本轮消息当成孤立句子，也不要突然发送与话题无关的自拍或图片。只有在对话确实适合时，才考虑发一张照片，比如正在聊到的自拍、风景、食物、今天的穿搭或相关物件。
- 如果适合，返回：{"send":true,"caption":"符合角色和上下文的一句自然聊天短句","desc":"照片画面描述，仅供生图","subject":"scene或character","prompt":"英文画面描述"}。caption必须是独立非空的口语对白，不带图片标记、动作描写或格式标签，不得复述desc/prompt或重复刚才已发送的对白；没有合适的新对白就send:false。用户明确要求仅图时也返回send:false，由原聊天回复满足请求。仅明确自拍或角色出镜时subject为character并加入对应性别与外貌tag；桌面、风景、食物、物件为scene，不加人物、脸部、皮肤或性别tag。角色性别提示仅适用于character。
+ 如果适合，返回：{"send":true,"caption":"符合角色和上下文的一句自然聊天短句","desc":"照片画面描述，仅供生图","subject":"scene或character","prompt":"英文画面描述"}。caption必须是独立非空的口语对白，不带图片标记、动作描写或格式标签，不得复述desc/prompt或重复刚才已发送的对白；没有合适的新对白就send:false。用户明确要求仅图时也返回send:false，由原聊天回复满足请求。仅明确自拍或角色出镜时subject为character并加入对应性别与外貌tag；如果剧情里角色发型、发色或服装已经变化（例如剃了寸头、换了衣服），desc和prompt必须写明当前新造型，不要沿用参考图里的旧发型或旧衣服；桌面、风景、食物、物件为scene，不加人物、脸部、皮肤或性别tag。角色性别提示仅适用于character。
 如果不适合，返回：{"send":false}`,
             400
           )
@@ -19239,7 +19241,8 @@ callHistoryText.push(`${c.name}：${_vcR2}`)
                 let prompt = 'masterpiece, best quality, 1boy, handsome, looking at viewer, selfie, video call pov, holding phone, close up';
                 const smart = await genSmartImagePrompt(activeCharId);
                 if(smart && smart.prompt) prompt = smart.prompt + ', selfie, video call pov';
-                const url = await genImage(prompt,{refs:[charRef(activeCharId)],strength:(C()||{}).refStrength});
+                const photo = chatPhotoRequest(prompt, activeCharId, smart ? {...smart, prompt, subject:'character', hasCharacter:true} : {prompt, subject:'character', hasCharacter:true});
+                const url = await genImage(photo.prompt, photo.opts);
                 if(url && !isHungUp) {
                    bg.style.background = `url('${url}') center/cover`;
                    bg.style.opacity = '1';
